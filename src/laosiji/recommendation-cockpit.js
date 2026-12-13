@@ -685,13 +685,18 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         }
     }
     function discardBuffered(code) {
-        const entry = warmedImages.get(code);
-        if (entry?.result?.url) {
-            const url = entry.result.url;
+        const url = warmedImages.get(code)?.result?.url;
+        warmedImages.delete(code);
+        if (url && ![...warmedImages.values()].some(entry => entry.result?.url === url)) {
             imageCache.delete(url);
             URL.revokeObjectURL(url);
         }
-        warmedImages.delete(code);
+    }
+    function reusableBuffer(url, except) {
+        for (const item of warmedImages.values()) {
+            if (item !== except && item.source === url && item.result?.url) return item.result.url;
+        }
+        return '';
     }
     function trimWindow(clear = false) {
         if (!preloadPreview) return;
@@ -715,6 +720,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (existing?.source !== url) discardBuffered(code);
         // Same URL consumers attach to a single queued transfer; foreground only promotes its order.
         const entry = { source: url, provenance:source, result: null };
+        const shared = reusableBuffer(url, existing);
+        if (shared) {
+            entry.result = {url: shared, queueMs: 0};
+            warmedImages.set(code, entry);
+            syncWarmCount();
+            return Promise.resolve(entry.result);
+        }
         const live = () => windowIncludes(code) && (focused ? focused() : model.browseOptions().preheat);
         const task = Promise.resolve(preloadPreview(url, live, Boolean(focused), source)).then(result => {
             if (warmedImages.get(code) !== entry) {
@@ -727,7 +739,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 return {};
             }
             entry.result = {
-                url: result?.blob ? URL.createObjectURL(result.blob) : '',
+                url: result?.blob ? reusableBuffer(url, entry) || URL.createObjectURL(result.blob) : '',
                 blocked: result?.blocked,
                 retryAt: result?.retryAt, softPause: result?.softPause,
                 onDemandOnly: result?.onDemandOnly, queueMs:result?.queueMs,

@@ -171,7 +171,7 @@ async function run(browser) {
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
             };
             deps.warmPreview = async code => {
-                if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + code + '.png'};
+                if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + (mode === 'shared-preview' && ['TEST-091','TEST-092'].includes(code) ? 'shared' : code) + '.png'};
                 if (code === 'TEST-084') await new Promise(resolve => setTimeout(resolve, 1050));
                 return {};
             };
@@ -652,6 +652,27 @@ async function run(browser) {
     assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
     assert.deepEqual(requests.slice(bufferStart).filter(url => url.startsWith('https:')), [results]);
     assert.deepEqual(errors, []);
+    const sharedPage = origin + '/search?q=shared-preview&type=1';
+    documents.set(sharedPage, chartCards(91,92,93,94,95,96,97));
+    await visit(sharedPage, 'shared-preview');
+    await page.locator('.movie-list [data-code="TEST-091"]').getByRole('button', {name:'从这张开始'}).click();
+    await cockpit.locator('[data-cockpit="warm-count"]').filter({hasText:'大图已缓存 7 / 7'}).waitFor();
+    const shared = picture.locator('img.rec-cockpit-sheet');
+    await shared.evaluate(img => img.decode());
+    const readyUrl = await shared.getAttribute('src');
+    await cockpit.locator('[data-cockpit="next"]').click();
+    await shared.evaluate(img => img.decode());
+    assert.equal(await shared.getAttribute('src'),readyUrl);
+    // Advance beyond the first work's retained window, but keep the second reference.
+    for (let index=0; index<4; index++) await cockpit.locator('[data-cockpit="next"]').click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-096/);
+    for (let index=0; index<4; index++) await cockpit.locator('[data-cockpit="previous"]').click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-092/);
+    await shared.evaluate(img => img.decode());
+    assert.equal(await shared.getAttribute('src'),readyUrl);
+    assert.deepEqual(await page.evaluate(() => fixtureBufferedBytes.filter(url => url.endsWith('/shared.png'))),
+        ['https://fixture.invalid/buffer/shared.png']);
+    await page.keyboard.press('Escape');
     const chartsStart = requests.length;
     await visit(daily);
     await page.locator('[data-rec="native-cockpit"]').click();
