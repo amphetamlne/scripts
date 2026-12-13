@@ -39,8 +39,12 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations .laosiji-rec-card > .javdb-card-link {height:auto!important;flex:1 0 auto}
             #laosiji-recommendations .laosiji-rec-reason {display:block;padding:0 8px;color:inherit;opacity:.72;
                 font-size:12px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .laosiji-list-preferences .laosiji-card-actions {display:flex;flex:1 0 100%;align-items:center;flex-wrap:wrap;
+                justify-content:space-between;gap:4px 6px;min-width:0}
+            .laosiji-card-actions .laosiji-start-slot {display:flex;align-items:center;flex:0 1 auto;min-width:0}
             .laosiji-list-preferences .laosiji-feedback-actions {display:flex;justify-content:flex-end;align-items:center;
-                flex:1 0 100%;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+                flex:1 1 auto;min-width:0;flex-wrap:wrap;gap:4px;margin:0}
+            .laosiji-card-actions .button {box-sizing:border-box;min-height:28px;line-height:1.25;font-size:12px}
             .laosiji-feedback-actions .button {background:transparent;color:inherit;border-color:#8887;white-space:normal;height:auto}
             .laosiji-feedback-actions .button:hover:not(:disabled) {border-color:currentColor;background:#8882}
             #laosiji-recommendations .laosiji-rec-stars {margin-right:5px;letter-spacing:-1px;
@@ -67,7 +71,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-list-preferences details {max-width:100%;min-width:0;overflow-wrap:anywhere}
             .laosiji-list-preferences .laosiji-card-metadata {flex:1 0 100%}
             .laosiji-result-filtered, .javdb-card-grid > .item.laosiji-result-filtered:has(> .laosiji-list-preferences) {display:none!important}
-            .laosiji-cockpit-start {font-size:12px;max-width:100%;white-space:normal;height:auto}
+            .laosiji-cockpit-start {display:inline-flex;align-items:center;justify-content:center;gap:4px;
+                background:transparent;color:inherit;border-color:#8887;max-width:100%;white-space:normal;height:auto}
+            .laosiji-cockpit-start:not([hidden])::before {content:"";flex:0 0 auto;border-left:6px solid currentColor;
+                border-block:4px solid transparent}
+            .laosiji-cockpit-start:hover {border-color:currentColor;background:#8882}
             .laosiji-feedback-notice[hidden] {display:none!important}
             .laosiji-feedback-notice {position:fixed;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
                 z-index:10000089;display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #737b87;border-radius:8px;
@@ -618,14 +626,28 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         };
     }
 
+    function cardActions(footer) {
+        let bar = footer.querySelector('.laosiji-card-actions');
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.className = 'laosiji-card-actions';
+            const slot = document.createElement('span');
+            slot.className = 'laosiji-start-slot';
+            bar.append(slot);
+            footer.append(bar);
+        }
+        return bar;
+    }
+
     function syncFeedbackActions(footer, work, savedCodes, feedback, enabled, savedView = false) {
-        let row = footer.querySelector('.laosiji-feedback-actions');
+        const actions = cardActions(footer);
+        let row = actions.querySelector('.laosiji-feedback-actions');
         if (!row) {
             row = document.createElement('div');
             row.className = 'laosiji-feedback-actions laosiji-rec-footer';
             row.setAttribute('aria-label', '作品反馈');
             row.setAttribute('role', 'group');
-            footer.append(row);
+            actions.append(row);
         }
         if (row.children.length !== (savedView ? 2 : 3)) {
             row.replaceChildren(...Array.from({ length: savedView ? 2 : 3 }, () => {
@@ -668,21 +690,22 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
-    function syncCardInfo(footer, work, state, preferences, enabled) {
-        cardMetadata.syncFooter(footer, work, state, preferences, enabled);
+    function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false) {
+        cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing);
         media.bind(footer, work, enabled);
     }
 
     function syncStartButton(footer, card, work, enabled, kind) {
-        let button = footer.querySelector('.laosiji-cockpit-start');
+        const slot = cardActions(footer).querySelector('.laosiji-start-slot');
+        let button = slot.querySelector('.laosiji-cockpit-start');
         if (!button) {
             button = document.createElement('button');
             button.type = 'button';
             button.className = 'button is-small laosiji-cockpit-start';
             button.textContent = '从这张开始';
-            footer.append(button);
+            slot.append(button);
         }
-        button.hidden = !enabled || !work.url || isBlocked(work);
+        slot.hidden = button.hidden = !enabled || !work.url || isBlocked(work);
         button.onclick = event => {
             event?.preventDefault();
             event?.stopPropagation();
@@ -1127,7 +1150,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const cached = GM_getValue(model.dataKey(epoch, 'work', work.code), null);
                 const combined = model.mergeWork(work, cached || {});
                 const preferences = model.tagPreferences(model.collectData(epoch).tag);
-                syncCardInfo(footer, combined, library(), preferences, enabled);
+                syncCardInfo(footer, combined, library(), preferences, enabled, true);
             },
             getContext() {
                 const origin = discovery || laosijiJavdbContext(document, location);

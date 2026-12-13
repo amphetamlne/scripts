@@ -152,12 +152,32 @@ async function run(browser) {
         });
         assert.ok(bounds[0] + 1 >= bounds[1], 'card / footer bottoms: ' + bounds);
     };
+    const checkActionBar = async (card, oneLine) => {
+        const entry = card.getByRole('button', {name:'从这张开始'});
+        const actions = card.locator('.laosiji-feedback-actions button');
+        const bar = await card.locator('.laosiji-card-actions').boundingBox();
+        const launch = await entry.boundingBox();
+        const first = await actions.first().boundingBox();
+        assert.ok(launch.x >= bar.x && launch.x + launch.width <= bar.x + bar.width + 1);
+        assert.ok(Math.abs(launch.height - first.height) <= 1, 'launch and feedback controls share height');
+        if (oneLine) {
+            assert.ok(Math.abs(launch.y - first.y) <= 1, 'launch and feedback controls share their row');
+            assert.ok(launch.x + launch.width <= first.x, 'no collision');
+        }
+        assert.equal(await entry.evaluate(el => el.parentElement.parentElement.classList.contains('laosiji-card-actions')), true);
+    };
     await checkBounds(ordinary);
     await checkBounds(rec);
+    await page.setViewportSize({ width: 1912, height: 914 });
+    await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '5'));
+    await checkActionBar(ordinary, true);
+    await checkActionBar(rec, true);
+    await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '2'));
     await page.setViewportSize({ width: 390, height: 800 });
     const dynamic = page.locator('.movie-list > .item[data-code="TEST-03"]');
     await checkBounds(ordinary);
     await checkBounds(dynamic);
+    await checkActionBar(ordinary, false);
     await save(dynamic).click();
     assert.equal(await save(dynamic).textContent(), '已加入待看');
     await save(dynamic).click();
@@ -380,10 +400,17 @@ async function run(browser) {
     await picture.locator('img').waitFor();
     assert.equal(await picture.evaluate(view => view.scrollTop), 250);
     assert.equal(requests.filter(url => url === sheet).length, uniqueStart);
-    await mode('tools').click();
+    const progressBar = cockpit.locator('[data-cockpit="sheet-progress"]');
+    await progressBar.waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-cockpit="sheet-progress"]').value > 0);
+    await cockpit.getByRole('link', {name:'站内详情'}).click();
     await toolFrame.locator('.laosiji-popup-save').waitFor();
-    await mode('preview').click();
+    assert.equal(await cockpit.locator('#jav-dialog-open-root').getAttribute('data-inline'), '');
+    assert.equal(await page.locator('#jav-dialog-open-root').count(), 1);
+    await cockpit.getByRole('link', {name:'返回预览'}).click();
+    assert.equal(await cockpit.locator('#jav-dialog-open-root').count(), 0);
     assert.equal(await picture.evaluate(view => view.scrollTop), 250);
+    assert.equal(await cockpit.getByRole('button', {name:'返回原处'}).isVisible(), true);
     const dismiss = cockpit.locator('[data-cockpit="dismiss"]');
     await dismiss.click();
     await cockpit.locator('[data-cockpit="undo"]').click();
@@ -400,6 +427,14 @@ async function run(browser) {
     await cockpit.locator('[data-cockpit="close"]').click();
     assert.equal(await savedOnly.getAttribute('aria-pressed'), 'true');
     assert.equal(await resultsFirst.isVisible(), false);
+    await searchFilters.getByRole('button', {name:'全部已加载'}).click();
+    await resultsFirst.getByRole('button', {name:'从这张开始'}).click();
+    await cockpit.getByRole('button', {name:'待看并继续'}).click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await cockpit.getByRole('button', {name:'撤销',exact:true}).click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    assert.equal(await save(resultsFirst).textContent(), '加入待看');
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }

@@ -47,8 +47,22 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         #laosiji-recommendation-cockpit button[aria-pressed="true"]{color:#bfe8db;border-color:#77b6a6}
         #laosiji-recommendation-cockpit button:disabled{opacity:.55;cursor:default}
         #laosiji-recommendation-cockpit small{color:#b4bdcb}
-        #laosiji-recommendation-cockpit .rec-cockpit-feedback {justify-content:center}
-        #laosiji-recommendation-cockpit .rec-cockpit-feedback [data-cockpit="feedback-status"] {color:#bfe8db}
+        #laosiji-recommendation-cockpit footer {justify-content:center;gap:4px;position:relative}
+        #laosiji-recommendation-cockpit footer > .rec-cockpit-footer-bar,
+        #laosiji-recommendation-cockpit footer > [data-cockpit="feedback-line"] {width:auto}
+        #laosiji-recommendation-cockpit footer > [data-cockpit="feedback-line"] {border:1px solid #424b5b;border-radius:4px}
+        @media (max-width:800px) {
+            #laosiji-recommendation-cockpit footer > [data-cockpit="feedback-line"] {
+                position:absolute;bottom:100%;left:50%;transform:translateX(-50%);max-width:100%;width:max-content;
+                z-index:2;background:#202733
+            }
+        }
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar {display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-feedback,#laosiji-recommendation-cockpit .rec-cockpit-footer-nav {justify-content:center}
+        #laosiji-recommendation-cockpit [data-cockpit="feedback-status"] {color:#bfe8db;text-align:center}
+        #laosiji-recommendation-cockpit [data-cockpit="next"]:not(:disabled) {background:#285446;border-color:#78b6a3;color:#ecfff7}
+        #laosiji-recommendation-cockpit [data-cockpit="sheet-progress"] {width:min(11ch,25vw);height:7px;accent-color:#78b6a3}
+        #laosiji-recommendation-cockpit [data-cockpit="batch-status"] {text-align:center}
         #laosiji-recommendation-cockpit [data-cockpit="title"]{margin:0;color:inherit;font-size:1rem;overflow-wrap:anywhere}
         #laosiji-recommendation-cockpit footer>div{width:100%}
         #laosiji-recommendation-cockpit [data-cockpit="native-tools"]{min-width:0;min-height:0;height:100%}
@@ -88,12 +102,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <button data-cockpit="info-toggle" type="button" aria-controls="laosiji-cockpit-info" aria-expanded="false" hidden>显示作品信息</button>
             </div>
             <div class="rec-cockpit-nav" aria-label="作品导航">
-                <button data-cockpit="previous" type="button">上一部</button>
                 <output data-cockpit="progress" aria-label="作品进度"></output>
-                <button data-cockpit="next" type="button">下一部</button>
-                <button data-cockpit="batch" type="button">换一批</button>
-                <small data-cockpit="batch-status" role="status" hidden></small>
-                <button data-cockpit="close" type="button">关闭</button>
+                <button data-cockpit="close" type="button">回列表</button>
             </div>
         </header>
         <section class="rec-cockpit-media" data-cockpit="media" aria-label="作品预览">
@@ -103,6 +113,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <button data-cockpit="zoom" type="button" aria-pressed="false" hidden>放大封面</button>
                 <button data-cockpit="frame-prev" type="button" hidden>上一张图</button>
                 <small data-cockpit="preview" role="status"></small>
+                <progress data-cockpit="sheet-progress" value="0" max="100" aria-label="长图阅读位置" hidden></progress>
                 <button data-cockpit="frame-next" type="button" hidden>下一张图</button>
                 <button data-cockpit="external" type="button" hidden>查找三源预览</button>
                 <button data-cockpit="retry" type="button" hidden>手动重试</button>
@@ -124,14 +135,26 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             </div>
         </aside>
         <footer>
-            <div class="rec-cockpit-tools rec-cockpit-feedback" role="group" aria-label="作品反馈">
-                <button data-cockpit="like" type="button" aria-pressed="false">多推类似</button>
-                <button data-cockpit="save" type="button" aria-pressed="false">加入待看</button>
-                <button data-cockpit="dismiss" type="button">不感兴趣</button>
-                <a data-cockpit="detail" class="button" href="#">详情</a>
-                <small data-cockpit="feedback-status" role="status" hidden></small>
+            <div class="rec-cockpit-footer-bar">
+                <div class="rec-cockpit-tools rec-cockpit-feedback" role="group" aria-label="作品反馈">
+                    <button data-cockpit="save" type="button" aria-pressed="false">加入待看</button>
+                    <button data-cockpit="like" type="button" aria-pressed="false">多推类似</button>
+                    <button data-cockpit="dismiss" type="button">不感兴趣</button>
+                    <a data-cockpit="detail" class="button" href="#">站内详情</a>
+                </div>
+                <div class="rec-cockpit-tools rec-cockpit-footer-nav" role="group" aria-label="继续浏览">
+                    <button data-cockpit="previous" type="button">上一部</button>
+                    <button data-cockpit="next" type="button">下一部</button>
+                    <button data-cockpit="save-next" type="button" hidden>待看并继续</button>
+                    <button data-cockpit="batch" type="button">换一批</button>
+                    <button data-cockpit="end-return" type="button" hidden>返回原处</button>
+                </div>
+            </div>
+            <div class="rec-cockpit-tools" data-cockpit="feedback-line" hidden>
+                <small data-cockpit="feedback-status" role="status" aria-live="polite"></small>
                 <button data-cockpit="undo" type="button" hidden>撤销</button>
             </div>
+            <small data-cockpit="batch-status" role="status" hidden></small>
         </footer>`;
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'true');
@@ -164,6 +187,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let shownAt = 0;
     let mediaReady = false;
     let mode = 'preview';
+    let beforeTools = 'preview';
     let retryAt = 0;
     root.dataset.info = 'auto';
     const narrow = window.matchMedia?.('(max-width:800px)');
@@ -325,6 +349,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         view.replaceChildren();
         view.dataset.zoom = '0';
         view.dataset.kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
+        get('sheet-progress').hidden = true;
+        get('sheet-progress').value = 0;
         const zoom = get('zoom');
         zoom.hidden = !url || !fallback;
         zoom.setAttribute('aria-pressed', 'false');
@@ -341,6 +367,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (!view.contains(image) || fallback) return;
             mediaReady = true;
             if (progress?.url === url) view.scrollTop = progress.top;
+            updateSheetProgress();
         };
         image.onload = () => {
             restore();
@@ -354,13 +381,26 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 get('preview').textContent = '这张图加载失败';
                 get('external').hidden = !!warmPreview;
             }
-            view.replaceChildren();
-            zoom.hidden = true;
+            if (!fallback && current?.cover && current.cover !== url) picture(current.cover, false, true);
+            else {
+                view.replaceChildren();
+                zoom.hidden = true;
+            }
+            updateSheetProgress();
         };
         view.append(image);
         view.scrollTop = 0;
         if (!cached) image.src = url;
         else restore();
+    }
+
+    function updateSheetProgress() {
+        const view = get('picture');
+        const progress = get('sheet-progress');
+        const max = view.scrollHeight - view.clientHeight;
+        progress.hidden = view.dataset.kind !== 'sheet' || !mediaReady || !(max > 0);
+        if (progress.hidden) return;
+        progress.value = Math.max(0, Math.min(100, Math.round(100 * view.scrollTop / max)));
     }
 
     function restoredFrame(work) {
@@ -387,6 +427,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('like').setAttribute('aria-pressed', String(like));
         get('save').textContent = saved ? '已加入待看' : '加入待看';
         get('save').setAttribute('aria-pressed', String(saved));
+        get('save-next').hidden = Boolean(saved) || cursor < 0 || cursor + 1 >= history.length;
     }
 
     function rememberDwell() {
@@ -432,7 +473,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function show(work, { retry = false } = {}) {
         if (mode === 'tools' && work?.code !== current?.code) {
-            mode = 'card';
+            mode = 'preview';
             clearTools();
         }
         savePosition();
@@ -453,6 +494,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('next').disabled = cursor < 0 || cursor + 1 >= history.length;
         get('batch').disabled = !history.length;
         get('batch').hidden = !!anchorSession;
+        get('save-next').hidden = true;
+        get('end-return').hidden = Boolean(work && cursor + 1 < history.length);
+        if (!work || cursor + 1 >= history.length) {
+            get('batch-status').hidden = false;
+            get('batch-status').textContent = !work ? '当前范围暂无可浏览作品'
+                : anchorSession ? '已到当前列表末尾' : '已到本批末尾，可换一批';
+        }
         get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
         get('feed').textContent = work ? '' : '当前范围暂无可推荐作品';
         root.dataset.mode = mode;
@@ -481,6 +529,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         }));
         if (mode !== 'tools') picture(work?.cover, false, true);
         if (!work) return;
+        get('detail').textContent = mode === 'tools' ? (beforeTools === 'card' ? '返回卡片' : '返回预览') : '站内详情';
         get('detail').href = work.url;
         get('detail').dataset.cockpitCode = work.code;
         get('rating').replaceChildren(model.renderCoverRating(work.code));
@@ -574,6 +623,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
 
     get('close').onclick = close;
+    get('end-return').onclick = close;
     get('next').onclick = next;
     get('batch').onclick = () => {
         if (anchorSession) return;
@@ -585,7 +635,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             status.textContent = '当前范围没有更多作品';
             return;
         }
-        dismissed = null;
+        if (dismissed) notify('');
         for (const work of history) pastBatches.add(work.code);
         history.splice(0, history.length, ...batch);
         cursor = 0;
@@ -613,7 +663,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         dismissed = removed;
         noticeTicket = message && allowUndo ? feedbackTicket?.() : null;
         get('feedback-status').textContent = message;
-        get('feedback-status').hidden = !message;
+        get('feedback-line').hidden = !message;
         get('undo').hidden = !message || !allowUndo;
     }
 
@@ -623,12 +673,16 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             notify('未能撤销，偏好可能已更新', null, false);
             return;
         }
-        if (removed && !history.some(work => work.code === removed.work.code)) {
+        if (removed?.nextCode) {
+            const index = history.findIndex(work => work.code === removed.work.code);
+            if (current?.code === removed.nextCode && index >= 0) { cursor = index; show(history[cursor]); }
+        } else if (removed && !history.some(work => work.code === removed.work.code)) {
             history.splice(removed.index, 0, removed.work);
             cursor = history.indexOf(removed.work);
             show(removed.work);
         }
         notify('已撤销', null, false);
+        (get('next').disabled ? get('end-return') : get('next')).focus({ preventScroll: true });
     };
 
     get('like').onclick = () => {
@@ -645,6 +699,14 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         updateButtons(current);
         notify(action ? '已加入待看' : '已移出待看');
     };
+    get('save-next').onclick = () => {
+        if (!current || get('save-next').hidden || cursor + 1 >= history.length) return;
+        const choice = { work: current, nextCode: history[cursor + 1].code };
+        if (!writeFeedback(current, 'save', { inCockpit: true })) { notify('待看未保存，仍停在这部', null, false); return; }
+        next();
+        notify('已加入待看，继续下一部', choice);
+        get('undo').focus({ preventScroll: true });
+    };
     get('dismiss').onclick = () => {
         if (!current || get('dismiss').getAttribute('aria-pressed') === 'true') return;
         const prior = { work: current, index: cursor };
@@ -660,17 +722,18 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('detail').onclick = event => {
         if (!current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        if (mode === 'tools') { setMode(beforeTools); return; }
         const state = model.config();
-        rememberDwell();
-        mediaReady = false;
         model.record(current.code, entry => { entry.click = true; });
         GM_setValue(model.dataKey(state.epoch, 'attribution', current.code), { code: current.code, updatedAt: Date.now() });
-        openDetail(get('detail'));
+        if (openTools) setMode('tools');
+        else openDetail?.(get('detail'));
     };
     get('frame-prev').onclick = () => { if (frameIndex > 0) setFrame(frameIndex - 1); };
     get('frame-next').onclick = () => { if (frameIndex < previews.length - 1) setFrame(frameIndex + 1); };
     function setMode(next) {
         if (mode === next || (next === 'tools' && (!openTools || !current))) return;
+        if (next === 'tools') beforeTools = mode;
         mode = next;
         if (next !== 'tools') clearTools();
         generation++;
@@ -679,7 +742,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (next === 'tools') {
             releaseTools = openTools(get('detail'), get('native-tools'), () => {
                 releaseTools = null;
-                if (mode === 'tools' && !root.hidden) setMode('card');
+                if (mode === 'tools' && !root.hidden) setMode(beforeTools);
             });
         }
     }
@@ -687,6 +750,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('mode-card').onclick = () => setMode('card');
     get('mode-tools').onclick = () => setMode('tools');
     const picturePanel = get('picture');
+    picturePanel.addEventListener('scroll', updateSheetProgress, { passive:true });
+    window.addEventListener('resize', updateSheetProgress, { passive:true });
     get('zoom').onclick = () => {
         const zoom = picturePanel.dataset.zoom !== '1';
         picturePanel.dataset.zoom = zoom ? '1' : '0';

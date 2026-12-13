@@ -193,17 +193,17 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         return footer;
     }
 
-    function syncFooter(footer, work, state, preferences, enabled) {
+    function syncFooter(footer, work, state, preferences, enabled, spotlightMissing = false) {
         resetIfNeeded();
         const [tags, details] = footer.children;
         const [summary, cast, load] = details.children;
+        const known = model.categoryNames(work.tags || []);
         if (footer.dataset.work !== work.code) {
-            details.open = false;
+            details.open = enabled && spotlightMissing && !known.length;
             footer.dataset.work = work.code;
             delete footer.dataset.labels;
             delete tags.dataset.signature;
         }
-        const known = model.categoryNames(work.tags || []);
         // Keep buttons still while a user is interacting with the card.
         const signature = JSON.stringify(known);
         if (footer.dataset.labels !== signature) {

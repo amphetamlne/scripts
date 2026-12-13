@@ -529,6 +529,33 @@ test('从结果卡开始沿页面顺序导航，作品反馈和撤销不跳出�
     assert.equal(modal.hidden, true);
 });
 
+test('驾驶舱待看并继续只写一次；失败原地停留；撤销恢复待看与出发作品', () => {
+    const page = rankingPage(['ZED-1','MID-2','AAA-3']);
+    const [, middle] = page.list.children;
+    middle.querySelector('.laosiji-cockpit-start').click();
+    const root = page.body.children.at(-1);
+    const get = name => root.controls.get(name);
+    const original = page.state.GM_setValue;
+    const key = page.key('saved.MID-2');
+    page.state.GM_setValue = (name, value) => { if (name === key) throw Error('fixture storage denial'); original(name, value); };
+    get('save-next').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.match(get('feedback-status').textContent, /待看未保存/);
+    assert.equal(page.values.has(key), false);
+    page.state.GM_setValue = original;
+    get('save-next').click();
+    assert.match(get('title').textContent, /^AAA-3/);
+    assert.equal(page.values.get(key).saved, true);
+    assert.equal(page.writes.filter(name => name === key).length, 1);
+    assert.equal(get('save-next').hidden, true);
+    assert.equal(get('end-return').hidden, false);
+    assert.match(get('batch-status').textContent, /当前列表末尾/);
+    get('undo').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(page.values.has(key), false);
+    assert.equal(get('save-next').hidden, false);
+});
+
 test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均保留上下文', () => {
     const page = rankingPage(undefined, {cover: 'https://example.invalid/cover.png'});
     const before = page.requests();
