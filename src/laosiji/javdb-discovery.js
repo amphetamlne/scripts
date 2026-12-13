@@ -1598,6 +1598,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             readCardTags: media.load,
             getCardStills: async (work, valid) => (await media.detailFor(work, model.config().epoch, valid)).images,
             cleanCardReads: media.cleanup,
+            cachedCardStills: media.cachedStills,
             decorateCard(host, work, tagTarget, quickTags) {
                 let footer = host.querySelector('.laosiji-list-preferences');
                 if (!footer) {

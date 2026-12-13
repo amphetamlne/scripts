@@ -866,14 +866,19 @@ async function run(browser) {
     const tagPageDetail = origin + '/v/item86';
     const skipTagDetail = origin + '/v/item85';
     documents.set(tagsPage, chartCards(85,86));
-    documents.set(tagPageDetail, detail.replaceAll('TEST-01','TEST-086').replace('</section>', row + '</section>'));
+    documents.set(tagPageDetail, detail.replaceAll('TEST-01','TEST-086').replace('</section>', row + '</section>')
+        + '<div class="tile-images preview-images"><a href="/one.png"><img data-src="/thumb-a.png"></a></div>');
     documents.set(skipTagDetail, detail.replaceAll('TEST-01','TEST-085'));
     const tagsStart = requests.length;
     await visit(tagsPage);
     await page.locator('[data-rec="native-cockpit"]').click();
     await page.keyboard.press('ArrowRight');
     await cockpit.locator('[data-cockpit="tag-toggle"]').getByText(/全部类别 · 8/).waitFor();
-    assert.deepEqual(requests.slice(tagsStart), [tagsPage, tagPageDetail]);
+    await picture.locator('img[src="' + photos[0] + '"]').waitFor();
+    assert.equal(await picture.getAttribute('data-kind'),'still');
+    assert.match(await cockpit.locator('[data-cockpit="preview"]').textContent(), /站内剧照.*来源限制/);
+    assert.equal(await cockpit.locator('[data-cockpit="retry"]').isVisible(),true);
+    assert.deepEqual(requests.slice(tagsStart), [tagsPage, tagPageDetail, photos[0]]);
     await page.keyboard.press('Escape');
     await page.evaluate(() => {
         const key = 'laosijiRecommendations.settings.v1';

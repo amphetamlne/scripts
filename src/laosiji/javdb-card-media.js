@@ -151,6 +151,10 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
         return task.promise;
     }
 
+    function cachedStills(work) {
+        return model.config().epoch === epoch && records.get(work.code)?.images || [];
+    }
+
     async function detailFor(work, started, owner) {
         cleanup();
         if (!active(owner, started)) throw new Error(cancelled);
@@ -289,5 +293,5 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
             }
         };
     }
-    return { bind, remember, load, cleanup, detailFor };
+    return { bind, remember, load, cleanup, detailFor, cachedStills };
 }

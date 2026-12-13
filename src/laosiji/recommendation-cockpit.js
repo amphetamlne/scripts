@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, getCardStills, cleanCardReads, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, getCardStills, cleanCardReads, cachedCardStills, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -536,7 +536,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (sheet) {
                 get('preview').textContent = '整片抽帧拼图 · 可向下滚动';
                 if (current) paintedImages.set(current.code, url);
-            } else if (!fallback) get('preview').textContent = `站内剧照 ${frameIndex + 1} / ${previews.length}`;
+            } else if (!fallback) get('preview').textContent = `站内剧照 ${frameIndex + 1} / ${previews.length}`
+                + (presentation?.sourcePaused ? ' · ' + cooldownMessage(true) : '');
             updateSheetProgress();
             imageCache.delete(url);
             imageCache.set(url, image);
@@ -561,7 +562,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             view.setAttribute('aria-busy', 'false');
             if (!fallback) {
                 get('stills-fallback').hidden = !decorateCard;
-                get('preview').textContent = '预览图片加载失败，可重试或看站内剧照';
+                get('preview').textContent = presentation?.sourcePaused
+                    ? '站内剧照加载失败 · ' + cooldownMessage(true)
+                    : '预览图片加载失败，可重试或看站内剧照';
                 if (sheet) {
                     get('retry').hidden = false;
                     isSheet = false;
@@ -1050,7 +1053,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             categoryTimer = setTimeout(() => {
                 if (!valid() || document.hidden || get('read-tags').hidden || get('read-tags').disabled) return;
                 // Current work only; reuse an explicit read or fallback detail fetch for the same work.
-                void readCardTags(work, epoch, valid).then(() => { if (valid()) syncCardMeta(work); });
+                void readCardTags(work, epoch, valid).then(() => {
+                    if (!valid()) return;
+                    syncCardMeta(work);
+                    paintKnownStillsDuringPause();
+                });
             }, 700);
         }
         if (mode !== 'preview') {
@@ -1138,12 +1145,31 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         });
     }
 
-    function showCooldown() {
-        if (timing) { timing.path = softPause ? '临时降速' : '等待来源许可'; showTiming(); }
+    function cooldownMessage(short = false) {
         const time = retryAt > Date.now() ? new Date(retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-        get('preview').textContent = softPause
-            ? '来源暂时不稳定，预热已降速 · 可手动优先重试'
-            : time ? `来源限制访问 · ${time} 后可手动重试；也可先看站内剧照` : '来源查询可重试';
+        return softPause
+            ? (short ? '预览来源已降速' : '来源暂时不稳定，预热已降速 · 可手动优先重试')
+            : time ? `来源限制访问 · ${time} 后可手动重试` + (short ? '' : '；也可先看站内剧照') : '来源查询可重试';
+    }
+
+    function paintKnownStillsDuringPause() {
+        if (!current || root.hidden || document.hidden || mode !== 'preview' || !presentation?.sourcePaused
+            || previews.length) return;
+        // Only reuse already verified current-work URLs, never look for a new provider during a stop.
+        const frames = cachedCardStills?.(current) || [];
+        if (!frames.length) return;
+        isSheet = false;
+        previews = frames;
+        if (timing) { timing.path = '站内剧照'; showTiming(); }
+        get('stills-fallback').hidden = true;
+        restoredFrame(current);
+    }
+
+    function showCooldown() {
+        if (presentation) presentation.sourcePaused = true;
+        if (timing) { timing.path = softPause ? '临时降速' : '等待来源许可'; showTiming(); }
+        get('preview').textContent = cooldownMessage();
+        paintKnownStillsDuringPause();
     }
 
     function updateNavigation(work = current) {
