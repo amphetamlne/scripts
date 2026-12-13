@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.45
+// @version      3.5.46
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -466,12 +466,15 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0,
             ...(guard.softPause?.() ? {softPause:true} : {}) });
         if (guard.stopped()) return unavailable();
+        // An image already known to be on-demand does not start a request in this lane.
+        if (job.image && guard.acceptsImage?.(code, job.provenance) === false) {
+            return { ...unavailable(), onDemandOnly: true };
+        }
         const slot = Math.max(nextStart, Date.now());
         await laosijiPreviewWait(wait, Math.max(0, slot - Date.now()), signal);
         if (signal.aborted || guard.stopped()) return unavailable();
         nextStart = slot + 1200;
         if (job.image) {
-            if (guard.acceptsImage?.(code, job.provenance) === false) return { ...unavailable(), onDemandOnly: true };
             try {
                 const response = await guard.forSource('image', job.provenance)(code);
                 return !guard.stopped() && response?.blob ? { blob: response.blob }

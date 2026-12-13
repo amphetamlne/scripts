@@ -374,3 +374,34 @@ test('manual retry rechecks a cached miss but still honors the server stop', asy
     assert.equal((await get.retry('RETRY-1',()=>true)).url,'https://fixture.invalid/sheet.png');
     assert.deepEqual(calls,['RETRY-1']);
 });
+
+test('known nonbufferable image uses no wire slot or 1200ms pacing budget; server stop still wins', async () => {
+    let now = 1000, blocked = false;
+    const waits = [], requests = [];
+    const RealDate = Date;
+    class Clock extends RealDate { static now() { return now; } }
+    const loader = vm.runInNewContext(artifact.slice(start,end) + 'laosijiPreviewLoader', {
+        URL, Blob, AbortController, AbortSignal, setTimeout, Date:Clock,
+    });
+    const get = loader({read:async()=>null, write:async()=>{}, sessionRead:()=>'', sessionWrite(){},
+        sources:()=>['fixture'],
+        wait:async ms=>{ waits.push(ms); now += ms; },
+        makeBackground:()=>{
+            return {stopped:()=>blocked, blocked:()=>blocked,
+                acceptsImage:()=>false, forSource:()=>()=>assert.fail('nonbufferable should not be fetched')};
+        },
+        load:async (_source, code)=>{ requests.push([code,now]); return 'https://fixture.invalid/sheet.jpg'; },
+    });
+    await get('FIX-1');
+    const img = await get.image('https://fixture.invalid/sheet.jpg',()=>true,true,'fixture');
+    assert.equal(img.onDemandOnly,true);
+    assert.equal(now,1000);
+    await get('FIX-2');
+    assert.deepEqual(requests,[['FIX-1',1000],['FIX-2',2200]]);
+    assert.deepEqual(waits,[0,1200]);
+    blocked = true;
+    const paused = await get.image('https://fixture.invalid/sheet.jpg',()=>true,true,'fixture');
+    assert.equal(paused.onDemandOnly,undefined);
+    assert.equal(paused.blocked,true);
+    assert.equal(now,2200);
+});
