@@ -1,3 +1,7 @@
+// Legacy entrances share a single library bridge and the same browse settings.
+let laosijiOpenBrowseSettings;
+let laosijiOpenBrowseWorkbench;
+
 function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, preloadPreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
@@ -31,6 +35,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         <style>
             #laosiji-recommendations {margin:0 0 1rem;padding:.25rem 0 0}
             #laosiji-recommendations summary {cursor:pointer;font-weight:600}
+            .laosiji-browse-settings {width:min(480px,calc(100% - 24px));max-height:84vh;overflow:auto;
+                color:#eef3fa;background:#191f28;border:1px solid #687583;border-radius:8px;padding:14px}
+            .laosiji-browse-settings::backdrop {background:#0009}
+            .laosiji-browse-settings h2,.laosiji-browse-settings h3 {color:inherit;margin:0 0 6px}
+            .laosiji-browse-settings fieldset {border:0;margin:8px 0;padding:5px 0;border-top:1px solid #8886}
+            .laosiji-browse-settings label {display:flex;align-items:center;gap:8px;margin:7px 0}
+            .laosiji-browse-settings input,.laosiji-browse-settings select {min-width:auto}
+            .laosiji-browse-settings footer {display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
             #laosiji-recommendations .laosiji-workbench-tabs {display:flex;align-items:center;gap:6px;
                 flex-wrap:wrap;margin:.5rem 0;padding-bottom:5px;border-bottom:1px solid #8885}
             #laosiji-recommendations .laosiji-workbench-tabs [aria-pressed="true"] {font-weight:700;border-color:currentColor;background:#8882}
@@ -108,9 +120,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         <div class="laosiji-workbench-tabs">
             <button type="button" class="button is-small laosiji-rec-action" data-rec="recommended" aria-pressed="true">推荐</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="saved" aria-pressed="false">待看</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="native-cockpit" hidden>驾驶舱浏览本页</button>
             <details data-rec="settings">
                 <summary>偏好与设置</summary>
                 <div data-rec="settings-actions">
+                    <button type="button" class="button is-small laosiji-rec-action" data-rec="browse-settings">浏览与推荐设置</button>
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="enable"></button>
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="reset">重置推荐</button>
                 </div>
@@ -124,6 +138,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             <button type="button" class="button is-small laosiji-rec-action" data-rec="apply-tags" hidden>按新偏好重排</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="refresh">换一批</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="resume" hidden>继续待看</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="library" hidden>资源管理</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="empty-next" hidden></button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="undo" hidden>撤销</button>
         </div>
@@ -164,6 +179,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     const networkSeen = new Set();
     let view = 'recommended';
     let pendingQueue = [];
+    const boardIntentKey = 'laosijiCockpitBoardIntent.v1';
+    let autoBoardEntry;
     let resumeCode;
     let resetMessage = '';
     let lastFeedback;
@@ -207,7 +224,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }, { threshold: 0.5 });
     const warmViewport = home && warmPreview ? laosijiPreviewViewport({
-        warm: warmPreview, enabled: () => model.config().enabled && !(filterable && resultFilter !== 'all')
+        warm: warmPreview, enabled: () => model.config().enabled && model.browseOptions().preheat && !(filterable && resultFilter !== 'all')
             && !document.querySelector('#laosiji-recommendation-cockpit:not([hidden])'),
     }) : null;
     const library = () => resource.getState('javdb');
@@ -728,7 +745,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             button.textContent = '从这张开始';
             slot.append(button);
         }
-        slot.hidden = button.hidden = !enabled || !work.url || isBlocked(work);
+        slot.hidden = button.hidden = !enabled || !work.url || isBlocked(work)
+            || (kind === 'native' && !model.browseOptions().nativeEntry);
         button.onclick = event => {
             event?.preventDefault();
             event?.stopPropagation();
@@ -742,7 +760,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const y = window.scrollY;
             const identity = location.pathname + location.search;
             launchCockpit({
-                order, current, pending: kind === 'saved', title: discovery.title + (kind === 'native' ? ' · 当前列表' : view === 'saved' ? ' · 待看' : ' · 当前推荐'),
+                order, current, pending: kind === 'saved', native: kind === 'native',
+                title: discovery.title + (kind === 'native' ? ' · 原列表顺序' : view === 'saved' ? ' · 待看' : ' · 当前推荐'),
                 restore() {
                     if (identity !== location.pathname + location.search) return;
                     const next = card.isConnected ? card : (kind === 'native'
@@ -915,11 +934,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (!shelf.isConnected) return;
         const { enabled, epoch } = model.config();
         get('enable').textContent = enabled ? '暂停推荐与反馈' : '启用个性化推荐';
+        const browse = model.browseOptions();
+        get('library').hidden = !resource.open;
         get('recommended').hidden = get('saved').hidden = !enabled;
         get('recommended').setAttribute('aria-pressed', String(view === 'recommended'));
         get('saved').setAttribute('aria-pressed', String(view === 'saved'));
         get('refresh').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled || view === 'saved';
-        get('resume').hidden = get('empty-next').hidden = true;
+        get('resume').hidden = get('empty-next').hidden = get('native-cockpit').hidden = true;
         pendingQueue = [];
         get('discover').textContent = dedicated ? '收起扩展推荐' : '展开更多推荐';
         get('discover').href = dedicated ? '#' : '#laosiji-recommendations';
@@ -996,6 +1017,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
         const preferences = model.tagPreferences(data.tag);
         syncLoadedResults(home ? entries : [], savedCodes, true, works);
+        get('native-cockpit').hidden = !browse.nativeEntry || !home || !ordinarySequence.length || view === 'saved';
+        get('native-cockpit').textContent = discovery.section === 'rankings' ? '驾驶舱看本榜'
+            : discovery.search ? '驾驶舱看搜索结果' : '驾驶舱浏览本页';
+        if (ordinarySequence.length && browse.nativeEntry) {
+            if (!consumeBoardIntent() && browse.autoBoards && discovery.section === 'rankings'
+                && !document.querySelector('#laosiji-browse-settings[open]') && autoBoardEntry !== discovery.identity) openNativeCockpit();
+        }
         if (filterable && resultFilter !== 'all') available = new Set(ordinarySequence.map(([, item]) => item.code));
         syncCategoryControls(preferences, true);
         syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
@@ -1015,8 +1043,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             currentCodes = new Set();
             return;
         }
-        const liked = [...flags].filter(([, flags]) => flags.favorite && !flags.blocked).map(([code]) => works.get(code));
-        const { actors, sources } = actorSources(state, liked, current);
+        const liked = browse.libraryTaste ? [...flags].filter(([, flags]) => flags.favorite && !flags.blocked).map(([code]) => works.get(code)) : [];
+        const { actors, sources } = actorSources(browse.libraryTaste ? state : { ...state, actors: {} }, liked, current);
         const favoriteFeatures = actors.flatMap(actor => model.names([actor.name, actor.starId])).map(name => `actor:${name.toLowerCase()}`);
         // Detail pages and stills are fetched only from an explicit card action.
         if (view !== 'saved') {
@@ -1042,7 +1070,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const limit = dedicated ? 24 : !homepage && home ? 5 : 10;
             const candidates = pageOnly ? new Map([...works].map(([code, work]) =>
                 [code, available.has(code) ? work : { ...work, url: '' }])) : works;
-            displayed = model.rank(candidates, flags, favoriteFeatures, { ...data, excluded: excludedBatch, current, limit }, isBlocked);
+            displayed = model.rank(candidates, flags, favoriteFeatures, { ...data, libraryTaste: browse.libraryTaste, excluded: excludedBatch, current, limit }, isBlocked);
             if (stable) {
                 const prior = [...cards.children].map(card => card._laosijiRecommendation).filter(Boolean);
                 const blocked = new Set([...model.watchedMarks(data).keys(),
@@ -1187,6 +1215,46 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         render();
     };
     const refreshSelection = () => { hideCoverPreview(); stable = false; render(); };
+    function setBoardIntent(href) {
+        let link;
+        try { link = new URL(href, location.href); } catch { return; }
+        if (!model.browseOptions().nativeEntry || link.origin !== location.origin || (discovery?.boardNext !== link.href
+            && !discovery?.boardLinks?.some(item => item.href === link.href && !item.current))) return;
+        try {
+            sessionStorage.setItem(boardIntentKey, JSON.stringify({ identity: link.pathname + link.search, until: Date.now() + 90000 }));
+        } catch {}
+        // The actual navigation is a user-clicked same-site anchor.
+    }
+
+    function openNativeCockpit() {
+        const order = [...new Map(ordinarySequence.filter(([, item]) => !isBlocked(item))
+            .map(([, item]) => [item.code, item])).values()];
+        if (!order.length || !model.config().enabled || !model.browseOptions().nativeEntry) return false;
+        autoBoardEntry = discovery.identity;
+        const trigger = get('native-cockpit');
+        const y = window.scrollY;
+        const identity = discovery.identity;
+        launchCockpit({ order, current: 0, native: true, title: discovery.title + ' · 原列表顺序',
+            restore() {
+                if (identity !== location.pathname + location.search) return;
+                trigger.focus({ preventScroll:true });
+                if (Number.isFinite(y)) window.scrollTo?.({top:y, behavior:'instant'});
+            },
+        });
+        return true;
+    }
+
+    function consumeBoardIntent() {
+        try {
+            const intent = JSON.parse(sessionStorage.getItem(boardIntentKey) || 'null');
+            if (intent?.until <= Date.now()) sessionStorage.removeItem(boardIntentKey);
+            if (!intent || intent.until <= Date.now() || intent.identity !== discovery.identity || discovery.section !== 'rankings'
+                || !ordinarySequence.some(([, work]) => !isBlocked(work))) return;
+            sessionStorage.removeItem(boardIntentKey);
+            return openNativeCockpit();
+        } catch {}
+    }
+
     function launchCockpit(anchor) {
         stable = true;
         hideCoverPreview();
@@ -1194,6 +1262,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         cockpit ||= laosijiRecommendationCockpit({
             model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, writeFeedback,
             onClose: scheduleRefresh,
+            boardLinks: () => model.browseOptions().nativeEntry ? discovery?.boardLinks || [] : [],
+            boardNext: () => model.browseOptions().nativeEntry ? discovery?.boardNext || '' : '',
+            onBoardLink: setBoardIntent,
             onPendingPosition(code) {
                 resumeCode = code;
                 if (!get('resume').hidden) get('resume').textContent = '继续待看';
@@ -1231,9 +1302,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const flags = favoritesFrom(state, works);
                 const current = home ? readListContext() : readDetail(document, location.href);
                 if (current?.code) flags.set(current.code, { ...flags.get(current.code), watched: true });
-                const favorites = actorSources(state, [], current).actors.flatMap(actor =>
+                const libraryTaste = model.browseOptions().libraryTaste;
+                const favorites = actorSources(libraryTaste ? state : { ...state, actors: {} }, [], current).actors.flatMap(actor =>
                     model.names([actor.name, actor.starId]).map(name => `actor:${name.toLowerCase()}`));
-                const inputs = { ...data, current, excluded, limit: 24 };
+                const inputs = { ...data, libraryTaste, current, excluded, limit: 24 };
                 if (pageOnly) {
                     const scoped = new Map([...works].filter(([code]) => available.has(code)));
                     return model.rank(scoped, flags, favorites, inputs, isBlocked);
@@ -1248,6 +1320,92 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         cockpit.open(anchor);
     }
     get('cockpit').onclick = () => launchCockpit();
+    get('native-cockpit').onclick = openNativeCockpit;
+    const settingsFields = [
+        ['nativeEntry', '显示原生列表的驾驶舱入口'],
+        ['autoBoards', '打开原生榜单后自动进驾驶舱'],
+        ['initialView', '驾驶舱默认画面'],
+        ['arrows', '方向键：左右换作品，上下看图'],
+        ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
+        ['preheat', '后台预热可见预览和驾驶舱大图'],
+        ['libraryTaste', '资源库收藏和已看参与推荐排序'],
+    ];
+    laosijiOpenBrowseSettings = () => {
+        let panel = document.querySelector('#laosiji-browse-settings');
+        if (panel) { if (!panel.open) panel.showModal(); return; }
+        panel = document.createElement('dialog');
+        panel.id = 'laosiji-browse-settings';
+        panel.className = 'laosiji-browse-settings';
+        panel.setAttribute('aria-label', '浏览与推荐设置');
+        const title = document.createElement('h2');
+        title.textContent = '浏览与推荐设置';
+        const note = document.createElement('p');
+        note.textContent = '收藏、已看和黑名单仍由资源管理维护。即使关闭收藏信号，黑名单及已看仍不会进推荐；待看只保存本机，不等同站点收藏。';
+        const group = document.createElement('fieldset');
+        const status = document.createElement('p');
+        status.setAttribute('role','status');
+        const rows = new Map();
+        const footer = document.createElement('footer');
+        function action(label, handler) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'button is-small';
+            button.textContent = label;
+            button.onclick = handler;
+            footer.append(button);
+            return button;
+        }
+        function update() {
+            const options = model.browseOptions();
+            for (const [name, input] of rows) {
+                if (name === 'initialView') input.value = options.initialView;
+                else input.checked = options[name];
+                if (name === 'autoBoards') input.disabled = !options.nativeEntry;
+            }
+            enable.textContent = model.config().enabled ? '暂停推荐与反馈' : '启用推荐与反馈';
+        }
+        for (const [name, label] of settingsFields) {
+            const row = document.createElement('label');
+            const input = document.createElement(name === 'initialView' ? 'select' : 'input');
+            input.name = name;
+            if (name === 'initialView') {
+                for (const [value, text] of [['preview','三源预览'], ['card','卡片']]) {
+                    const item = document.createElement('option'); item.value = value; item.textContent = text; input.append(item);
+                }
+            } else input.type = 'checkbox';
+            input.onchange = () => {
+                try {
+                    model.setBrowseOption(name, name === 'initialView' ? input.value : input.checked);
+                    if (name === 'libraryTaste') { stable = false; excludedBatch.clear(); }
+                    if (name === 'autoBoards') autoBoardEntry = discovery?.identity;
+                    status.textContent = '本机设置已保存';
+                    render();
+                } catch { status.textContent = '未能保存设置'; }
+                update();
+            };
+            row.append(input, label);
+            group.append(row);
+            rows.set(name, input);
+        }
+        const enable = action('', () => { get('enable').click(); update(); });
+        if (resource.open) action('管理收藏与黑名单', () => { panel.close(); resource.open('works'); });
+        action('关闭', () => panel.close());
+        panel.addEventListener('close', () => panel.remove(), {once:true});
+        panel.append(title, group, note, status, footer);
+        document.body.append(panel);
+        update();
+        panel.showModal();
+    };
+    laosijiOpenBrowseWorkbench = () => {
+        if (!shelf.isConnected) return false;
+        if (home) shelf.open = true;
+        if (model.config().enabled) switchView('saved'); else render();
+        shelf.scrollIntoView?.({block:'start'});
+        (model.config().enabled ? get('saved') : get('browse-settings')).focus({preventScroll:true});
+        return true;
+    };
+    get('browse-settings').onclick = () => laosijiOpenBrowseSettings();
+    get('library').onclick = () => resource.open?.('works');
     get('apply-tags').onclick = () => {
         tagsChanged = false;
         excludedBatch.clear();

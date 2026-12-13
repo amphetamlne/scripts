@@ -55,5 +55,30 @@ function laosijiJavdbContext(doc, locationLike) {
     const title = search ? (query ? '搜索：' + query : '搜索结果')
         : section ? [sectionName, currentOther?.label, ...suffix].filter(Boolean).join(' · ')
         : /^\/v\/[^/]+\/?$/.test(page.pathname) ? '作品详情' : '当前列表';
-    return { section, search, title, links, searchInput, identity: page.pathname + page.search };
+    const boardLinks = new Map();
+    const boardNav = [...nav, ...doc.querySelectorAll('.tabs a[href], .dropdown a[href], .filters a[href], .filter a[href]')];
+    for (const link of boardNav) {
+        const url = sameSite(link.getAttribute('href'));
+        if (!url || !/^\/rankings(?:\/movies)?\/?$/.test(url.pathname) || url.hash || url.username || url.password) continue;
+        const label = cleanLabel(link.textContent);
+        if (!label || /演员|演員|actresses/i.test(label)
+            || !(/top\s*\d+|[日週周月]榜|[日週周月]排行|热门|熱門|热播|熱播|排行榜|ranking|charts/i.test(label))) continue;
+        const id = url.pathname + url.search;
+        if (!boardLinks.has(id)) boardLinks.set(id, { label, href: url.href, current: id === page.pathname + page.search });
+    }
+    let boardNext = '';
+    if (section === 'rankings') {
+        const filters = url => JSON.stringify([...url.searchParams].filter(([key]) => key !== 'page').sort());
+        for (const anchor of doc.querySelectorAll('a.pagination-next[href], a[rel="next"][href]')) {
+            const url = sameSite(anchor.getAttribute('href'));
+            if (url && !url.hash && !url.username && !url.password && url.pathname === page.pathname
+                && filters(url) === filters(page) && /^\d+$/.test(url.searchParams.get('page') || '')
+                && Number(url.searchParams.get('page')) > Number(page.searchParams.get('page') || 1)) {
+                boardNext = url.href;
+                break;
+            }
+        }
+    }
+    return { section, search, title, links, searchInput, boardLinks: [...boardLinks.values()].slice(0, 12), boardNext,
+        identity: page.pathname + page.search };
 }

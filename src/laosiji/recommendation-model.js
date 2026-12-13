@@ -5,6 +5,22 @@ const laosijiRecommendations = (() => {
     const day = 86400000;
     const javdb = /^(?:www\.)?javdb\d*\.com$/i.test(location.hostname);
     const config = () => GM_getValue(settingsKey, { enabled: false, epoch: 'initial' });
+    const browseDefaults = {
+        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, preheat: true, libraryTaste: true,
+    };
+    function browseOptions() {
+        const stored = config().browse || {};
+        return Object.fromEntries(Object.entries(browseDefaults).map(([key, fallback]) =>
+            [key, typeof fallback === 'boolean'
+                ? (typeof stored[key] === 'boolean' ? stored[key] : fallback)
+                : ['preview','card'].includes(stored[key]) ? stored[key] : fallback]));
+    }
+    function setBrowseOption(key, value) {
+        if (!Object.hasOwn(browseDefaults, key)) return false;
+        if (typeof browseDefaults[key] === 'boolean' ? typeof value !== 'boolean' : !['preview','card'].includes(value)) return false;
+        GM_setValue(settingsKey, { ...config(), browse: { ...browseOptions(), [key]: value } });
+        return true;
+    }
     const workCode = value => String(value || '').trim().toUpperCase().replace(/[\s_-]+/g, '-')
         .replace(/^FC2-(\d+)$/, 'FC2-PPV-$1');
     const dataKey = (epoch, type, id) => `${dataPrefix}${epoch}.${type}.${id}`;
@@ -223,13 +239,13 @@ const laosijiRecommendations = (() => {
             if (!previous || signal > previous.signal) sessions.set(key, { code: event.code, signal, watched: event.watch >= 60 });
         }
         for (const { code, signal, watched } of sessions.values()) learn(works.get(code), signal, watched ? '有效观看' : '');
-        for (const [code, flags] of library) {
+        if (data.libraryTaste !== false) for (const [code, flags] of library) {
             if (!flags.blocked) {
                 if (flags.favorite) learn(works.get(code), 4, '收藏');
                 if (flags.watched) learn(works.get(code), 1.5, '标记已看');
             }
         }
-        for (const name of favorites) affinity.set(name, (affinity.get(name) || 0) + 4);
+        if (data.libraryTaste !== false) for (const name of favorites) affinity.set(name, (affinity.get(name) || 0) + 4);
         if (data.current) learn(data.current, 5, '当前页面');
         for (const item of feedback.values()) {
             if (!['save', 'watched'].includes(item.action) && !isBlocked(works.get(item.code))) {
@@ -580,7 +596,7 @@ const laosijiRecommendations = (() => {
         return panel;
     }
 
-    return { javdb, config, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
+    return { javdb, config, browseOptions, setBrowseOption, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
         record, collectData, mergeWork, rememberWorks, features, rank, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };

@@ -555,7 +555,7 @@ test('驾驶舱待看并继续只写一次；失败原地停留；撤销恢复�
     assert.equal(page.writes.filter(name => name === key).length, 1);
     assert.equal(get('save-next').hidden, true);
     assert.equal(get('end-return').hidden, false);
-    assert.match(get('batch-status').textContent, /当前列表末尾/);
+    assert.match(get('batch-status').textContent, /当前页已读完/);
     get('undo').click();
     assert.match(get('title').textContent, /^MID-2/);
     assert.equal(page.values.has(key), false);
@@ -588,9 +588,7 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     });
     assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
     key('ArrowRight');
-    assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
-    assert.equal(get('title').textContent, firstTitle);
-    get('next').click();
+    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
     assert.equal(get('progress').textContent, '2 / 2');
     assert.equal(get('next').disabled, true);
     const lastTitle = get('title').textContent;
@@ -606,7 +604,7 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(get('title').textContent, firstTitle);
     assert.equal(get('progress').textContent, '1 / 1');
     key('ArrowLeft');
-    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
+    assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
     assert.equal(get('title').textContent, firstTitle);
     get('previous').click();
     assert.equal(get('title').textContent, firstTitle);
@@ -659,7 +657,7 @@ test('驾驶舱预热当前及后五部，翻到同一作品复用且切回不�
     assert.equal(calls[1].live(), true);
     calls[0].resolve({url: 'https://example.invalid/sheet.png'});
     await new Promise(resolve => setImmediate(resolve));
-    assert.match(get('preview').textContent, /往右翻/);
+    assert.match(get('preview').textContent, /三源预览/);
     assert.equal(get('title').textContent, initial);
     get('close').click();
     assert.equal(calls[1].live(), false);
@@ -728,36 +726,40 @@ test('新一批去掉待看和已记偏好的作品，但未处理的新候选�
     assert.doesNotMatch(ranked.find(item => item.code === 'D-4').reasons.join(' '), /请求多推荐类似|加入待看/);
 });
 
-test('滚轮只在画面边界换片，中途滚图和触控板惯性不穿透到下一部', () => {
-    let time = 1000;
-    const page = rankingPage(['FIRST-1','MID-2','LAST-3'], {performance:{now:()=>time}});
+test('滚轮在画面边界也不换作品；左右才换作品', () => {
+    const page = rankingPage(['FIRST-1','MID-2','LAST-3']);
     page.list.children[0].querySelector('.laosiji-cockpit-start').click();
     const modal = page.body.children.at(-1);
     const get = name => modal.controls.get(name);
     const panel = get('picture');
-    panel.scrollHeight = 2000; panel.clientHeight = 500; panel.scrollTop = 400;
-    function wheel(deltaY, wait = 0, opts = {}) {
-        time += wait;
-        let prevented = false;
-        panel.handlers.get('wheel')({deltaY, deltaX:0, deltaMode:0, cancelable:true,
-            preventDefault() { prevented = true; }, ...opts});
-        return prevented;
-    }
-    assert.equal(wheel(110), false);
-    panel.scrollTop = 1500;
-    assert.equal(wheel(110, 25), true);
+    panel.scrollHeight = 2000; panel.clientHeight = 500; panel.scrollTop = 1500;
+    panel.handlers.get('wheel')({deltaY:120, deltaX:0, deltaMode:0, cancelable:true,
+        preventDefault() { assert.fail('原生长图滚动不拦截'); }});
     assert.match(get('title').textContent, /^FIRST-1/);
-    wheel(30, 235); wheel(50, 20);
+    modal.handlers.get('keydown')({key:'ArrowRight', target:get('next'), preventDefault() {}});
     assert.match(get('title').textContent, /^MID-2/);
-    panel.scrollTop = 1500;
-    wheel(150, 50);
-    assert.match(get('title').textContent, /^MID-2/);
-    assert.equal(wheel(150, 500, {ctrlKey:true}), false);
-    wheel(150);
-    assert.match(get('title').textContent, /^LAST-3/);
-    panel.scrollTop = 0;
-    wheel(-150, 500);
-    assert.match(get('title').textContent, /^MID-2/);
+    modal.handlers.get('keydown')({key:'ArrowLeft', target:get('next'), preventDefault() {}});
+    assert.match(get('title').textContent, /^FIRST-1/);
+});
+
+test('榜单入口严格使用站点已加载顺序，与个性化推荐无关', () => {
+    const page = rankingPage(['ZED-1','FIRST-2','AAA-3'], {route:'/rankings/movies?type=daily',
+        nav:[['日榜','/rankings/movies?type=daily'], ['周榜','/rankings/movies?type=weekly'],
+            ['TOP 250','/rankings/movies?type=top'], ['演员榜','/rankings/actors'], ['月榜','https://bad.invalid/rankings/movies']]});
+    const before = page.requests();
+    const button = page.control('native-cockpit');
+    assert.equal(button.hidden,false);
+    assert.equal(button.textContent,'驾驶舱看本榜');
+    button.click();
+    const get = key => page.body.children.at(-1).controls.get(key);
+    assert.match(get('context').textContent,/原列表顺序/);
+    assert.match(get('title').textContent,/^ZED-1/);
+    get('next').click();
+    assert.match(get('title').textContent,/^FIRST-2/);
+    const links = get('board-list').children;
+    assert.deepEqual(links.map(link=>link.textContent),['日榜','周榜','TOP 250']);
+    assert.equal(links[0].getAttribute('aria-current'),'page');
+    assert.equal(page.requests(),before);
 });
 
 test('大图加载期间留封面，切片后迟到的上一张图不能覆盖当前作品', async () => {
@@ -907,6 +909,50 @@ test('驾驶舱滚动缓存当前加后九部实际大图，前进只补一部',
     assert.deepEqual(bytes,codes.slice(0,11));
     assert.equal(get('warm-count').textContent,'大图已缓存 10 / 10');
     get('close').click();
+});
+
+test('浏览设置关闭预热与方向键：打开以卡片起步，按需预览只准备当前，不动窗口', async () => {
+    const calls=[];
+    const settings = 'laosijiRecommendations.settings.v1';
+    const page = rankingPage(['FIRST-1','NEXT-2'], {
+        noPreview:true,
+        seed:[[settings,{enabled:true,epoch:'test',browse:{initialView:'card',arrows:false,preheat:false}}]],
+        warmPreview:async code=>{calls.push(code);return {url:'https://fixture.invalid/' + code};},
+        preloadPreview:async()=>({blob:new Blob(['fixture'],{type:'image/png'})}),
+    });
+    const settingsModel = page.model;
+    assert.equal(settingsModel.browseOptions().autoBoards,false);
+    assert.equal(settingsModel.setBrowseOption('initialView','unexpected'),false);
+    page.control('native-cockpit').click();
+    const root = page.body.children.at(-1);
+    const get = key => root.controls.get(key);
+    assert.equal(get('mode-card').getAttribute('aria-pressed'),'true');
+    assert.deepEqual(calls,[]);
+    root.handlers.get('keydown')({key:'ArrowRight',target:get('next'),preventDefault(){assert.fail('disabled');}});
+    assert.match(get('title').textContent,/^FIRST-1/);
+    get('mode-preview').click();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(calls,['FIRST-1']);
+    assert.equal(get('warm-count').hidden,true);
+    get('close').click();
+    assert.equal(settingsModel.setBrowseOption('nativeEntry',false),true);
+    page.control('refresh').click();
+    assert.equal(page.control('native-cockpit').hidden,true);
+    assert.equal(page.list.children[0].querySelector('.laosiji-cockpit-start').hidden,true);
+});
+
+test('关闭资源库排序信号不取消黑名单和已看门槛', () => {
+    const {model} = rankingPage();
+    const works = new Map([
+        ['A-1',{code:'A-1',url:'/a',tags:['Shared']}],
+        ['B-1',{code:'B-1',url:'/b',tags:['Shared']}],
+        ['C-1',{code:'C-1',url:'/c',tags:['Shared']}],
+        ['D-1',{code:'D-1',url:'/d',tags:['Shared']}],
+    ]);
+    const library = new Map([['A-1',{favorite:true}],['C-1',{blocked:true}],['D-1',{watched:true}]]);
+    const run = libraryTaste => model.rank(works,library,[],{event:[],feedback:[],libraryTaste,limit:4},()=>false,()=>0);
+    assert.ok(run(true).find(work=>work.code==='B-1').score > run(false).find(work=>work.code==='B-1').score);
+    assert.deepEqual([...run(false).map(work=>work.code)].sort(),['A-1','B-1']);
 });
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {

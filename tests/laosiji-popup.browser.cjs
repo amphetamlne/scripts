@@ -51,6 +51,7 @@ function services(seed) {
         ['laosijiRecommendations.data.v1.test.work.TEST-02', { code: 'TEST-02', tags: ['Silver'], updatedAt: Date.now() }],
     ]);
     window.previewFixture = { blocked: true, retryAt: Date.now() + 300000 };
+    window.resourceOpenLog = [];
     const getCode = card => card?.matches('.item') ? card.dataset.code : undefined;
     Object.assign(window, {
         GM_getValue: (key, fallback) => structuredClone(data.get(key) ?? fallback),
@@ -64,6 +65,7 @@ function services(seed) {
         deps: {
             resource: {
                 getState: () => ({}), getSourceAdapter: () => null, isWorkBlacklisted: () => false, whenReady: async () => {},
+                open: view => window.resourceOpenLog.push(view),
             },
             actorInfoEnabled: () => true, panelCode: panel => panel.querySelector('.first-block .value')?.textContent,
             list: (doc = document) => doc.querySelector('.movie-list'), getCode, readScore: () => ({}),
@@ -91,6 +93,16 @@ async function run(browser) {
     const native = origin + '/tags?c1=8';
     const standalone = origin + '/v/item1';
     const results = origin + '/search?q=needle&type=1';
+    const daily = origin + '/rankings/movies?type=daily';
+    const daily2 = daily + '&page=2';
+    const weekly = origin + '/rankings/movies?type=weekly';
+    const chartTop = origin + '/rankings/movies?type=top';
+    const month = origin + '/rankings/movies?type=monthly';
+    const chartNav = `<nav><div class="navbar-menu">
+        <a href="${daily}">日榜</a><a href="${weekly}">周榜</a><a href="${month}">月榜</a>
+        <a href="${chartTop}">TOP 250</a></div></nav>`;
+    const chartCards = (...ids) => '<div class="movie-list jav-card-grid javdb-card-grid">'
+        + ids.map(card).join('') + '</div>';
     const genre = origin + '/tags?c1=7';
     const third = origin + '/v/item3';
     const sheet = origin + '/sheet.svg';
@@ -110,6 +122,9 @@ async function run(browser) {
             '<div class="panel-block first-block"><span class="value">TEST-02</span></div>' +
             row.replace('Azure', 'Silver') + '</section>'],
         [native, '<main>Tag index</main>'],
+        [daily, chartNav + chartCards(2,1) + `<a class="pagination-next" href="${daily2}">下一页</a>`],
+        [daily2, chartNav + chartCards(3)],
+        [weekly, chartNav + chartCards(2,3)],
     ]);
     await context.route('**/*', route => {
         const url = route.request().url();
@@ -118,11 +133,10 @@ async function run(browser) {
             body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
         if (photos.includes(url)) return route.fulfill({ contentType: 'image/png', body: pixel });
         if (!documents.has(url)) return route.abort();
-        return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + documents.get(url) });
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + documents.get(url) });
     });
-    const visit = async (url, bufferEnabled = false) => {
-        const seed = page.url() === 'about:blank' ? null : await page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
-        await page.goto(url);
+    const seedState = () => page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
+    const hydrate = async (seed, bufferEnabled = false) => {
         await page.evaluate(services, seed);
         if (bufferEnabled) await page.evaluate(() => {
             window.fixtureBufferedBytes = [];
@@ -134,7 +148,12 @@ async function run(browser) {
             };
             deps.warmPreview = async code => ({url:'https://fixture.invalid/buffer/' + code + '.png'});
         });
-        await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps);');
+        await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps); window.fixtureWorkbench = () => laosijiOpenBrowseWorkbench();');
+    };
+    const visit = async (url, bufferEnabled = false) => {
+        const seed = page.url() === 'about:blank' ? null : await seedState();
+        await page.goto(url);
+        await hydrate(seed, bufferEnabled);
     };
     await visit(origin + '/');
     const ordinary = page.locator('.movie-list > .item[data-code="TEST-01"]');
@@ -479,11 +498,16 @@ async function run(browser) {
     await page.waitForFunction(() => document.querySelector('[data-cockpit="picture"]').scrollTop > 100);
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
     await picture.evaluate(view => { view.scrollTop = view.scrollHeight; });
-    // A discrete gesture at the edge, not the momentum from scrolling the image.
-    await page.waitForTimeout(240);
+    // A fresh wheel gesture at the edge still doesn't change works.
     await page.mouse.wheel(0,120);
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    await picture.evaluate(view => { view.scrollTop = 100; });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => document.querySelector('[data-cockpit="picture"]').scrollTop > 350);
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    await page.keyboard.press('ArrowRight');
     await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-02'}).waitFor();
-    await cockpit.locator('[data-cockpit="previous"]').click();
+    await page.keyboard.press('ArrowLeft');
     await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-01'}).waitFor();
     await picture.locator('img.rec-cockpit-sheet').waitFor();
     assert.equal(await picture.evaluate(view => view.scrollTop), 0);
@@ -516,6 +540,63 @@ async function run(browser) {
     assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
     assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
     assert.deepEqual(requests.slice(bufferStart).filter(url => url.startsWith('https:')), [results]);
+    assert.deepEqual(errors, []);
+    const chartsStart = requests.length;
+    await visit(daily);
+    await page.locator('[data-rec="native-cockpit"]').click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await page.keyboard.press('ArrowRight');
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    const nextSeed = await seedState();
+    await cockpit.getByRole('link', {name:'下一页榜单'}).click();
+    await page.waitForURL(daily2);
+    await hydrate(nextSeed);
+    await cockpit.waitFor();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-03/);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('laosijiCockpitBoardIntent.v1')), null);
+    const weeklySeed = await seedState();
+    await cockpit.getByRole('link', {name:'周榜'}).click();
+    await page.waitForURL(weekly);
+    await hydrate(weeklySeed);
+    await cockpit.waitFor();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    assert.deepEqual(requests.slice(chartsStart), [daily,daily2,weekly]);
+    assert.deepEqual(errors, []);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    await visit(daily2);
+    assert.equal(await cockpit.count(),0); // Direct page visits stay native unless the setting is explicitly enabled.
+    await page.locator('[data-rec="native-cockpit"]').click();
+    await cockpit.getByRole('button',{name:'看站内剧照'}).click();
+    const nativeStills = cockpit.locator('.laosiji-card-stills');
+    await nativeStills.getByRole('status').filter({hasText:'第 1 / 2 张'}).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await nativeStills.getByRole('status').filter({hasText:'第 2 / 2 张'}).waitFor();
+    const imgBox = await nativeStills.locator('img').boundingBox();
+    await page.mouse.move(imgBox.x + imgBox.width / 2, imgBox.y + Math.min(imgBox.height / 2, 20));
+    await page.mouse.wheel(0,-130);
+    await nativeStills.getByRole('status').filter({hasText:'第 1 / 2 张'}).waitFor();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-03/);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    const settingsMenu = page.locator('[data-rec="settings"] summary');
+    await settingsMenu.click();
+    await page.getByRole('button', {name:'浏览与推荐设置',exact:true}).click();
+    const preferences = page.getByRole('dialog',{name:'浏览与推荐设置'});
+    const autoBoards = preferences.getByRole('checkbox',{name:'打开原生榜单后自动进驾驶舱'});
+    assert.equal(await autoBoards.isChecked(), false);
+    const nativeEntry = preferences.getByRole('checkbox',{name:'显示原生列表的驾驶舱入口'});
+    await nativeEntry.uncheck();
+    assert.equal(await autoBoards.isEnabled(), false);
+    assert.equal(await page.locator('[data-rec="native-cockpit"]').isVisible(), false);
+    await nativeEntry.check();
+    await preferences.getByLabel('驾驶舱默认画面').selectOption('card');
+    await preferences.getByRole('button',{name:'管理收藏与黑名单'}).click();
+    assert.deepEqual(await page.evaluate(() => resourceOpenLog), ['works']);
+    await page.evaluate(() => fixtureWorkbench());
+    assert.equal(await page.locator('[data-rec="saved"]').getAttribute('aria-pressed'),'true');
+    await page.locator('[data-rec="recommended"]').click();
+    await page.locator('[data-rec="native-cockpit"]').click();
+    await pressed(mode('card'),true);
+    await cockpit.locator('[data-cockpit="close"]').click();
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }
