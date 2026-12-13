@@ -877,6 +877,33 @@ async function run(browser) {
     await page.keyboard.press('Escape');
     assert.equal(await favoriteSource.evaluate(el => document.activeElement === el),true);
     assert.equal(requests.length, beforeFavorites);
+    await page.evaluate(base => {
+        window.fixtureLibrary.actors = {
+            alpha:{starId:'alpha',name:'Fixture Actor',collectionOrder:1},
+            beta:{starId:'beta',name:'Fixture Actor',collectionOrder:2},
+        };
+        Object.assign(window.fixtureLibrary.works,{
+            'LINKED-1':{code:'LINKED-1',title:'first by ID',url:base+'/v/linked-1',actorIds:['alpha']},
+            'LINKED-2':{code:'LINKED-2',title:'first by name only',url:base+'/v/linked-2',actorNames:['Fixture Actor']},
+            'LINKED-3':{code:'LINKED-3',title:'no link',actorIds:['alpha']},
+            'LINKED-4':{code:'LINKED-4',title:'blocked exact ID',url:base+'/v/linked-4',actorIds:['alpha'],blocked:true},
+        });
+        window.dispatchEvent(new Event('focus'));
+    }, origin);
+    const actorChoice = page.getByRole('combobox',{name:'选择收藏演员'});
+    const actorTrigger = page.getByRole('button',{name:'驾驶舱看演员作品',exact:true});
+    await actorChoice.waitFor();
+    await actorChoice.selectOption('beta');
+    assert.equal(await actorTrigger.isDisabled(),true);
+    await actorChoice.selectOption('alpha');
+    assert.equal(await actorTrigger.isEnabled(),true);
+    assert.match(await page.locator('[data-rec="actor-library-status"]').textContent(), /另有 1 部缺详情链接/);
+    await actorTrigger.click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^LINKED-1/);
+    assert.equal(await cockpit.locator('[data-cockpit="progress"]').textContent(),'1 / 1');
+    await page.keyboard.press('Escape');
+    assert.equal(await actorTrigger.evaluate(el=>document.activeElement===el),true);
+    assert.equal(requests.length,beforeFavorites);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 

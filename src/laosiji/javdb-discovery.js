@@ -205,6 +205,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     <nav data-rec="sources" aria-label="原生发现入口"></nav>
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="favorite-cockpit" hidden>驾驶舱看收藏</button>
                     <small data-rec="favorite-source-status" hidden></small>
+                    <div data-rec="actor-library" class="laosiji-discovery-info" hidden>
+                        <select data-rec="actor-library-choice" aria-label="选择收藏演员"></select>
+                        <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-cockpit">驾驶舱看演员作品</button>
+                        <small data-rec="actor-library-status" role="status"></small>
+                    </div>
                 </div>
                 <div class="laosiji-rec-actions" data-rec="actors" aria-label="推荐演员" hidden></div>
             </details>
@@ -521,6 +526,72 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 restore:() => entry.focus({preventScroll:true})});
         };
     }
+
+    function syncActorLibrary(snapshot) {
+        const panel = get('actor-library');
+        const choice = get('actor-library-choice');
+        const trigger = get('actor-cockpit');
+        const status = get('actor-library-status');
+        if (!home || !get('discover-drawer').open || !model.config().enabled) { panel.hidden = true; return; }
+        function read(fromRender) {
+            const state = fromRender?.state || library();
+            const cached = fromRender?.works || new Map(model.collectData(model.config().epoch).work.map(work => [work.code, work]));
+            const flags = fromRender?.flags || favoritesFrom(state, cached);
+            const actors = new Map();
+            for (const actor of actorSources(state, [], null).actors) {
+                const id = String(actor?.starId || '');
+                const label = model.clean(actor?.name);
+                if (/^[a-z0-9_-]{1,40}$/i.test(id) && label && !actors.has(id)) actors.set(id, {label,order:[],missing:0});
+            }
+            if (!actors.size) return actors;
+            const byDate = [...cached.values()].sort((a,b) =>
+                (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0) || a.code.localeCompare(b.code));
+            for (const work of byDate) {
+                const ids = new Set([...(work.actorIds || []), ...Object.keys(work.actorLabels || {})]);
+                if (![...ids].some(id => actors.has(id)) || flags.get(work.code)?.blocked || isBlocked(work)) continue;
+                const url = workUrl(work.url);
+                for (const id of ids) {
+                    const row = actors.get(id);
+                    if (!row) continue;
+                    if (url) row.order.push({...work,url});
+                    else row.missing++;
+                }
+            }
+            return actors;
+        }
+        const actors = read(snapshot);
+        panel.hidden = !actors.size;
+        if (!actors.size) return;
+        const signature = JSON.stringify([...actors].map(([id,row]) => [id,row.label,row.order.length]));
+        if (choice.dataset.signature !== signature) {
+            const previous = choice.value;
+            choice.replaceChildren(...[...actors].map(([id, row]) => {
+                const option = document.createElement('option');
+                option.value = id;
+                option.textContent = row.label + (row.order.length ? ` · ${row.order.length} 部` : ' · 暂无本机作品');
+                return option;
+            }));
+            choice.value = actors.has(previous) ? previous : actors.keys().next().value;
+            choice.dataset.signature = signature;
+        }
+        function describe() {
+            const row = actors.get(choice.value);
+            trigger.disabled = !row?.order.length;
+            status.textContent = row?.order.length
+                ? `只浏览本机已关联的作品${row.missing ? `，另有 ${row.missing} 部缺详情链接` : ''}`
+                : '本机暂无可打开的关联作品；可从原站演员页浏览，不会自动补抓。';
+        }
+        choice.onchange = describe;
+        describe();
+        trigger.onclick = () => {
+            if (!model.config().enabled) return;
+            const row = read().get(choice.value);
+            if (!row?.order.length) { syncActorLibrary(); return; }
+            launchCockpit({order:row.order, current:0, library:true, title:`资源库演员 · ${row.label}`,
+                restore:() => (trigger.disabled || panel.hidden ? get('discover-drawer').querySelector('summary') : trigger)?.focus({preventScroll:true})});
+        };
+    }
+    get('discover-drawer').ontoggle = () => syncActorLibrary();
 
     function actorSources(state, favoriteWorks, current) {
         const actors = Object.values(state.actors || {}).filter(actor => actor.collectionOrder > 0 || actor.isFavorite
@@ -1193,6 +1264,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
             syncCategoryControls(new Map(), false);
             showLibrarySource({}, new Map(), new Map(), false);
+            syncActorLibrary();
             clearFeedbackNotice();
             const disabledEntries = ordinary.map(card => [card, readCard(card, location.href)]);
             syncLoadedResults(disabledEntries, new Set(), false);
@@ -1235,6 +1307,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const works = new Map(data.work.map(work => [work.code, work]));
         const flags = favoritesFrom(state, works);
         showLibrarySource(state, works, flags, home);
+        if (get('discover-drawer').open) syncActorLibrary({state,works,flags});
         const pendingSaved = model.pendingSaved(data);
         const savedCodes = new Set(pendingSaved.map(item => item.code));
         get('saved').textContent = '待看' + (savedCodes.size ? ' (' + savedCodes.size + ')' : '');
