@@ -252,7 +252,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         && model.config().enabled && model.browseOptions().continuous);
 
     const warmResults = new Map();
-    const warmedImages = new Map(), windowDone = new Set(), paintedImages = new Map();
+    const warmedImages = new Map(), windowDone = new Set(), paintedImages = new Map(), paintedSources = new Map();
     const windowLimit = () => model.browseOptions().previewWindow, retainBehind = 4;
     let fillingWindow = false, refillWindow = false;
     const pending = new Map();
@@ -307,9 +307,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('dismiss').title = '只跳过这部；要调整类别请用底栏标签。';
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+    const sourceLabels = new Map([['javfree','JavFree'],['projectjav','ProjectJAV'],['javstore','JavStore']]);
     function showTiming() {
         if (!timing) return;
         const fields = [timing.path];
+        if (timing.source) fields.push(`图片来源：${timing.source}`);
         if (timing.lookupQueue != null) fields.push(`查址任务排队 ${timing.lookupQueue} ms`);
         if (timing.imageQueue != null) fields.push(`图片任务排队 ${timing.imageQueue} ms`);
         if (timing.address != null) fields.push(`查址（含排队）${timing.address} ms`);
@@ -535,7 +537,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             } else if (progress?.url === url) view.scrollTop = progress.top;
             if (sheet) {
                 get('preview').textContent = '整片抽帧拼图 · 可向下滚动';
-                if (current) paintedImages.set(current.code, url);
+                if (current) {
+                    paintedImages.set(current.code, url);
+                    if (timing?.source) paintedSources.set(current.code, timing.source);
+                    else paintedSources.delete(current.code);
+                }
             } else if (!fallback) get('preview').textContent = `站内剧照 ${frameIndex + 1} / ${previews.length}`
                 + (presentation?.sourcePaused ? ' · ' + cooldownMessage(true) : '');
             updateSheetProgress();
@@ -705,7 +711,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         for (const code of warmedImages.keys()) if (!wanted.has(code)) discardBuffered(code);
         for (const code of warmResults.keys()) if (!wanted.has(code)) warmResults.delete(code);
         for (const code of windowDone) if (!wanted.has(code)) windowDone.delete(code);
-        for (const code of paintedImages.keys()) if (!wanted.has(code)) paintedImages.delete(code);
+        for (const code of paintedImages.keys()) if (!wanted.has(code)) {
+            paintedImages.delete(code);
+            paintedSources.delete(code);
+        }
         syncWarmCount();
     }
 
@@ -819,6 +828,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 await showSiteStills(work, currentPane);
                 return;
             }
+            if (timing) timing.source = sourceLabels.get(source) || '';
             previews = [cached?.url || url];
             isSheet = true;
             restoredFrame(work);
@@ -1090,7 +1100,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const painted = paintedImages.get(work.code);
         const ready = retained || (imageCache.has(painted) ? painted : '');
         if (ready) {
-            if (timing) { timing.path = '复用已缓存图片'; showTiming(); }
+            if (timing) {
+                timing.path = '复用已缓存图片';
+                timing.source = sourceLabels.get(warmedImages.get(work.code)?.provenance) || paintedSources.get(work.code) || '';
+                showTiming();
+            }
             previews = [ready];
             isSheet = true;
             restoredFrame(work);
@@ -1106,7 +1120,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 const provenance = preloadPreview && sheet === recentUrl && !warmedImages.get(work.code)?.result?.url
                     ? primePreview(work.code, () => alive() && mode === 'preview') : Promise.resolve(null);
                 void provenance.then(item => {
-                    if (alive()) return loadCurrentSheet(work, sheet, alive, retry, item?.source);
+                    if (alive()) return loadCurrentSheet(work, sheet, alive, retry, model.absoluteUrl(item?.url) === sheet ? item?.source : undefined);
                 }).then(() => {
                     if (alive()) {
                         get('stills-fallback').hidden = previews.length > 0 || !decorateCard;
@@ -1605,7 +1619,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('external').onclick = async () => {
         if (warmPreview || !current || externalBusy || mode !== 'preview') return;
         if (Date.now() < nextExternal) { get('preview').textContent = '请稍等几秒再查第三方'; return; }
-        const work = current;
+        const work = current, occurrence = presentation;
         const key = scopeKey('cockpit', 'sheets');
         const saved = GM_getValue(key, {})[work.code];
         externalBusy = get('external').disabled = true;
@@ -1614,15 +1628,16 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             const result = saved && saved.at > Date.now() - (saved.url ? 12 * 3600000 : 20 * 60000) ? saved : await resolvePreview(work.code);
             const url = model.absoluteUrl(result?.url);
             if (result !== saved && scopeKey('cockpit', 'sheets') === key) {
-                const cache = { ...GM_getValue(key, {}), [work.code]: { at: Date.now(), url } };
+                const cache = { ...GM_getValue(key, {}), [work.code]: { at: Date.now(), url, source:sourceLabels.has(result?.source) ? result.source : '' } };
                 GM_setValue(key, Object.fromEntries(Object.entries(cache).sort((a, b) => b[1].at - a[1].at).slice(0, 60)));
             }
-            if (root.hidden || current !== work || mode !== 'preview') return;
+            if (root.hidden || current !== work || occurrence !== presentation || mode !== 'preview') return;
             if (!url) { get('preview').textContent = '没有找到抽帧拼图'; return; }
+            if (timing) timing.source = sourceLabels.get(result?.source) || '';
             previews = [url];
             isSheet = true;
             setFrame(0);
-        } catch { if (!root.hidden && current === work) get('preview').textContent = '第三方预览暂不可用'; }
+        } catch { if (!root.hidden && current === work && occurrence === presentation) get('preview').textContent = '第三方预览暂不可用'; }
         finally {
             nextExternal = Date.now() + 2500;
             externalBusy = get('external').disabled = false;
