@@ -67,7 +67,10 @@ function services(seed) {
         ue: { extractCode: text => text.match(/TEST-\d+/)?.[0] }, at: { getCardCode: getCode },
         deps: {
             resource: {
-                getState: () => ({}), getSourceAdapter: () => null, isWorkBlacklisted: () => false, whenReady: async () => {},
+                getState: () => window.fixtureLibrary || {}, getSourceAdapter: () => null,
+                getWorkFlags: item => ({favorite:!!item.favorite, blocked:!!item.blocked}),
+                isWorkBlacklisted: work => !!window.fixtureLibrary?.works?.[work.code]?.blocked,
+                whenReady: async () => {},
                 open: view => window.resourceOpenLog.push(view),
             },
             actorInfoEnabled: () => true, panelCode: panel => panel.querySelector('.first-block .value')?.textContent,
@@ -848,6 +851,32 @@ async function run(browser) {
     assert.doesNotMatch(actualTiming, /https?:|TEST-/);
     assert.deepEqual(requests.slice(noAddressFrom), [noAddressPage, noAddressDetail, photos[0]]);
     await page.keyboard.press('Escape');
+    const favoritesPage = origin + '/search?q=favorites&type=1';
+    documents.set(favoritesPage, chartCards(1,2,3));
+    await visit(favoritesPage);
+    await page.evaluate(base => {
+        window.fixtureLibrary = {works:{
+            'COLLECT-1':{code:'COLLECT-1',title:'first',url:base+'/v/favorite-1',favorite:true,createdAt:100},
+            'COLLECT-2':{code:'COLLECT-2',title:'second',url:base+'/v/favorite-2',favorite:true,createdAt:200},
+            'COLLECT-3':{code:'COLLECT-3',title:'not openable',url:'https://reject.invalid/v/favorite-3',favorite:true,createdAt:300},
+            'COLLECT-4':{code:'COLLECT-4',title:'blocked',url:base+'/v/favorite-4',favorite:true,blocked:true,createdAt:400},
+        }};
+        window.dispatchEvent(new Event('focus'));
+    }, origin);
+    const beforeFavorites = requests.length;
+    await page.locator('[data-rec="discover-drawer"] summary').click();
+    const favoriteSource = page.getByRole('button',{name:'驾驶舱看收藏 · 2',exact:true});
+    await favoriteSource.waitFor();
+    assert.equal(await page.locator('[data-rec="favorite-source-status"]').textContent(), '1 部收藏尚无站内详情链接');
+    await favoriteSource.click();
+    assert.match(await cockpit.locator('[data-cockpit="context"]').textContent(), /资源库收藏/);
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^COLLECT-2/);
+    await page.keyboard.press('ArrowRight');
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^COLLECT-1/);
+    assert.equal(await cockpit.locator('[data-cockpit="next"]').isDisabled(),true);
+    await page.keyboard.press('Escape');
+    assert.equal(await favoriteSource.evaluate(el => document.activeElement === el),true);
+    assert.equal(requests.length, beforeFavorites);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 

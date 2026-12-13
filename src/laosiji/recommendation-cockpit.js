@@ -248,7 +248,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const feedBatchSize = 8, forwardBuffer = 3;
     let feedHref = '', feedTask, feedEpoch = 0, feedAutoPaused = false, feedDry = false;
     let feedOffset = 0, autoAt = '', wantNext = null, feedHint = '';
-    const continuous = () => Boolean(context && !anchorSession?.native && !anchorSession?.pending
+    const continuous = () => Boolean(context && !anchorSession?.native && !anchorSession?.library && !anchorSession?.pending
         && model.config().enabled && model.browseOptions().continuous);
 
     const warmResults = new Map();
@@ -1157,7 +1157,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             get('batch-status').hidden = false;
             get('batch-status').textContent = !work ? (anchorSession?.pending ? '本次待看已处理完' : '当前范围暂无可浏览作品')
                 : anchorSession?.native ? (nextHref ? '当前页已读完，可继续下一页榜单' : '当前页已读完，可返回列表查看更多')
-                    : anchorSession ? '已到当前列表末尾' : '已到本批末尾，可换一批';
+                    : anchorSession?.library ? '已读到收藏末尾，可返回工作台'
+                        : anchorSession ? '已到当前列表末尾' : '已到本批末尾，可换一批';
             if (continuous()) get('batch-status').textContent = feedTask ? '正在接下一批推荐…'
                 : feedHint || (canContinue ? '可继续加载推荐' : '当前来源已没有更多符合偏好的作品');
         }
@@ -1663,7 +1664,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             get('tag-controls').open = false;
             generation++;
             const source = getContext();
-            const personalized = !anchorSession?.native && !anchorSession?.pending;
+            const personalized = !anchorSession?.native && !anchorSession?.library && !anchorSession?.pending;
             const nextContext = anchorSession
                 ? { identity: personalized ? 'recommendation:' + source.identity : 'anchored', title: anchorSession.title, pageOnly: true }
                 : source;
@@ -1720,7 +1721,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (get('retry').hidden) void fillWindow();
         },
         onCategoryChanged() {
-            if (root.hidden || !current || anchorSession?.native || anchorSession?.pending) return;
+            if (root.hidden || !current || anchorSession?.native || anchorSession?.library || anchorSession?.pending) return;
             const upcoming = history.length - cursor - 1;
             if (upcoming > 0) {
                 const prefix = history.slice(0, cursor + 1);

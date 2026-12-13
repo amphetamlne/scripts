@@ -203,6 +203,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     <span data-rec="context"></span>
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="search" hidden>站内搜索</button>
                     <nav data-rec="sources" aria-label="原生发现入口"></nav>
+                    <button type="button" class="button is-small laosiji-rec-action" data-rec="favorite-cockpit" hidden>驾驶舱看收藏</button>
+                    <small data-rec="favorite-source-status" hidden></small>
                 </div>
                 <div class="laosiji-rec-actions" data-rec="actors" aria-label="推荐演员" hidden></div>
             </details>
@@ -477,6 +479,47 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             flags.set(code, resource.getWorkFlags(item));
         }
         return flags;
+    }
+
+    function libraryFavorites(state, works, flags) {
+        const eligible = new Map();
+        let missing = 0;
+        const time = value => Number(value) || Date.parse(value || '') || 0;
+        for (const item of Object.values(state.works || {})) {
+            const code = model.workCode(item?.code);
+            if (!code || eligible.has(code) || !flags.get(code)?.favorite) continue;
+            const work = works.get(code);
+            if (!work || isBlocked(work) || flags.get(code)?.blocked) continue;
+            // Only open a verified local detail route. Never turn a code or a search URL into a guessed detail link.
+            const url = [work.url, item.url].find(value => {
+                try { return new URL(value).origin === location.origin && !!workUrl(value); } catch { return false; }
+            });
+            if (!url) { missing++; continue; }
+            eligible.set(code, {work:{...work,url:workUrl(url)},at:time(item.createdAt || item.lastSeenAt)});
+        }
+        return {
+            order: [...eligible.values()].sort((a,b) => b.at - a.at || a.work.code.localeCompare(b.work.code)).map(item => item.work),
+            missing,
+        };
+    }
+
+    function showLibrarySource(state, works, flags, enabled) {
+        const entry = get('favorite-cockpit');
+        const notice = get('favorite-source-status');
+        const collection = enabled ? libraryFavorites(state, works, flags) : {order:[],missing:0};
+        entry.hidden = !collection.order.length;
+        entry.textContent = '驾驶舱看收藏' + (collection.order.length ? ` · ${collection.order.length}` : '');
+        notice.hidden = !collection.missing;
+        notice.textContent = collection.missing ? `${collection.missing} 部收藏尚无站内详情链接` : '';
+        entry.onclick = () => {
+            if (!model.config().enabled) return;
+            const fresh = library();
+            const current = new Map(model.collectData(model.config().epoch).work.map(work => [work.code, work]));
+            const now = libraryFavorites(fresh, current, favoritesFrom(fresh, current));
+            if (!now.order.length) { render(); return; }
+            launchCockpit({order:now.order, current:0, library:true, title:'资源库收藏 · 最近入库在前',
+                restore:() => entry.focus({preventScroll:true})});
+        };
     }
 
     function actorSources(state, favoriteWorks, current) {
@@ -1149,6 +1192,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             coverIntents?.suspend();
             syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
             syncCategoryControls(new Map(), false);
+            showLibrarySource({}, new Map(), new Map(), false);
             clearFeedbackNotice();
             const disabledEntries = ordinary.map(card => [card, readCard(card, location.href)]);
             syncLoadedResults(disabledEntries, new Set(), false);
@@ -1190,6 +1234,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         data.feedback = data.feedback.filter(item => item.action !== 'save');
         const works = new Map(data.work.map(work => [work.code, work]));
         const flags = favoritesFrom(state, works);
+        showLibrarySource(state, works, flags, home);
         const pendingSaved = model.pendingSaved(data);
         const savedCodes = new Set(pendingSaved.map(item => item.code));
         get('saved').textContent = '待看' + (savedCodes.size ? ' (' + savedCodes.size + ')' : '');
