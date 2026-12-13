@@ -137,7 +137,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     const body = new Element('body');
     body.prepend = mount;
     body.append = element => { element.isConnected = true; body.children.push(element); };
-    const window = { addEventListener() {} };
+    const window = { addEventListener() {}, confirm: () => options.confirm ?? false };
     window.top = window;
     const deps = {
         resource: {
@@ -747,7 +747,7 @@ test('滚轮只在画面边界换片，中途滚图和触控板惯性不穿透�
     panel.scrollTop = 1500;
     assert.equal(wheel(110, 25), true);
     assert.match(get('title').textContent, /^FIRST-1/);
-    wheel(30, 200); wheel(50, 20);
+    wheel(30, 235); wheel(50, 20);
     assert.match(get('title').textContent, /^MID-2/);
     panel.scrollTop = 1500;
     wheel(150, 50);
@@ -785,6 +785,105 @@ test('大图加载期间留封面，切片后迟到的上一张图不能覆盖�
     assert.equal(slot.firstElementChild, next);
     assert.equal(slot.dataset.kind, 'sheet');
     assert.equal(slot.getAttribute('aria-busy'), 'false');
+});
+
+test('推荐没有下一批时不自动回流，明确重看才重新展示', () => {
+    const page = rankingPage(['ONLY-1']);
+    assert.equal(page.entries().length, 1);
+    page.control('refresh').click();
+    assert.equal(page.entries().length, 0);
+    assert.match(page.control('status').textContent, /本轮末尾/);
+    assert.equal(page.control('empty-next').textContent, '重看本轮');
+    page.control('empty-next').click();
+    assert.equal(page.entries()[0].dataset.code, 'ONLY-1');
+});
+
+test('待看独立入口可接续、手动已看移出待看、并且可以就地撤销', () => {
+    const codes = ['ZED-1','MID-2','AAA-3'];
+    const seed = codes.map((id, index) => ['laosijiRecommendations.data.v1.test.saved.'+id,
+        {code:id,saved:true,updatedAt:1000-index}]);
+    const page = rankingPage(codes, {seed});
+    page.control('saved').click();
+    assert.equal(page.control('saved').textContent, '待看 (3)');
+    assert.equal(page.control('refresh').hidden, true);
+    page.control('resume').click();
+    const root = page.body.children.at(-1);
+    const get = name => root.controls.get(name);
+    assert.match(get('title').textContent, /^ZED-1/);
+    get('next').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    get('close').click();
+    assert.equal(page.control('resume').textContent, '继续待看');
+    page.control('resume').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    get('finish-pending').click();
+    assert.match(get('title').textContent, /^AAA-3/);
+    assert.equal(page.values.get(page.key('watch.MID-2')).action, 'watched');
+    assert.equal(page.control('saved').textContent, '待看 (2)');
+    get('undo').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(page.values.has(page.key('watch.MID-2')), false);
+    assert.equal(page.control('saved').textContent, '待看 (3)');
+    get('finish-pending').click();
+    get('close').click();
+    // Later, a deliberate return to the queue overrides an older "已看" timestamp.
+    const native = page.list.children[1].querySelector('.laosiji-feedback-actions');
+    native.children[0].click();
+    assert.equal(page.control('saved').textContent, '待看 (3)');
+});
+
+test('重置推荐保留待看、作品资料和待看对应的已看；失败时完整保留旧数据', () => {
+    const code = 'KEEP-1';
+    const prefix = 'laosijiRecommendations.data.v1.test.';
+    const seed = [
+        [prefix+'saved.'+code,{code,saved:true,updatedAt:10}],
+        [prefix+'watch.'+code,{code,action:'watched',updatedAt:12}],
+        [prefix+'tag.sample',{code:'sample',label:'Sample',updatedAt:20}],
+    ];
+    const page = rankingPage([code], {seed,confirm:true});
+    const original = page.state.GM_setValue;
+    page.state.GM_setValue = (key, value) => { if (key.includes('.settings.')) throw Error('fixture'); original(key,value); };
+    page.control('reset').click();
+    assert.equal(page.model.config().epoch, 'test');
+    assert.ok(page.values.has(prefix+'tag.sample'));
+    assert.ok(page.values.has(prefix+'saved.'+code));
+    page.state.GM_setValue = original;
+    page.control('reset').click();
+    const epoch = page.model.config().epoch;
+    const groups = page.model.collectData(epoch);
+    assert.notEqual(epoch, 'test');
+    assert.equal(groups.tag.length, 0);
+    assert.equal(groups.saved.length, 1);
+    assert.equal(groups.work[0].code, code);
+    assert.equal(groups.watch[0].code, code);
+    assert.equal(page.model.pendingSaved(groups).length, 0);
+    assert.equal(page.values.has(prefix+'tag.sample'), false);
+});
+
+test('缓存裁剪保留已加入待看的旧作品资料', () => {
+    const prefix = 'laosijiRecommendations.data.v1.test.';
+    const id = 'OLD-1';
+    const seed = [[prefix+'saved.'+id,{code:id,saved:true,updatedAt:1}],
+        [prefix+'work.'+id,{code:id,url:'/v/old',updatedAt:1}],
+        ...Array.from({length:710}, (_,i) => [prefix+'work.BULK-'+i,{code:'BULK-'+i,updatedAt:i+2}])];
+    const page = rankingPage([], {cache:[],seed});
+    const groups = page.model.collectData('test');
+    assert.equal(groups.work.length, 701);
+    assert.ok(groups.work.some(item => item.code === id && item.url === '/v/old'));
+});
+
+test('长按方向键不会连跳；新的一次按键仍能翻一部', () => {
+    const page = rankingPage(['A-1','B-2','C-3']);
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const modal = page.body.children.at(-1);
+    const get = k => modal.controls.get(k);
+    const key = repeat => modal.handlers.get('keydown')({key:'ArrowRight', repeat, target:get('next'), preventDefault() {}});
+    key(false);
+    assert.match(get('title').textContent, /^B-2/);
+    key(true); key(true);
+    assert.match(get('title').textContent, /^B-2/);
+    key(false);
+    assert.match(get('title').textContent, /^C-3/);
 });
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {

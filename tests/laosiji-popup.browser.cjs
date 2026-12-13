@@ -473,8 +473,26 @@ async function run(browser) {
     await page.waitForTimeout(240);
     await page.mouse.wheel(0,120);
     await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-02'}).waitFor();
+    await cockpit.locator('[data-cockpit="previous"]').click();
+    await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-01'}).waitFor();
+    await picture.locator('img.rec-cockpit-sheet').waitFor();
+    assert.equal(await picture.evaluate(view => view.scrollTop), 0);
+    await picture.evaluate(view => { view.scrollTop = 230; });
+    await mode('card').click();
+    await mode('preview').click();
+    assert.equal(await picture.evaluate(view => view.scrollTop), 230);
     await cockpit.locator('[data-cockpit="close"]').click();
     assert.equal(await page.url(), results);
+    await page.locator('[data-rec="saved"]').click();
+    const resume = page.locator('[data-rec="resume"]');
+    await resume.click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await cockpit.getByRole('button', {name:'标记已看',exact:true}).click();
+    assert.match(await cockpit.locator('[data-cockpit="batch-status"]').textContent(), /待看已处理完/);
+    await cockpit.getByRole('button', {name:'撤销',exact:true}).click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    assert.equal(await page.locator('[data-rec="saved"]').textContent(), '待看 (1)');
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }
