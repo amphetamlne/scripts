@@ -455,6 +455,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, c
             refreshBatch(retained);
             get('close').focus({ preventScroll: true });
         },
+        syncFeedback() { if (current) updateButtons(current); },
         close,
     };
 }

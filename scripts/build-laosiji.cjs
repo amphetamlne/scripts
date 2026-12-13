@@ -9,6 +9,8 @@ const fragments = [
     'recommendation-model.js',
     'recommendation-cockpit.js',
     'javdb-context.js',
+    'javdb-card-media.js',
+    'javdb-metadata.js',
     'javdb-discovery.js',
     'legacy.js',
 ];

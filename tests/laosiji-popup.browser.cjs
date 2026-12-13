@@ -1,0 +1,243 @@
+// Optional offline integration test: CHROMIUM_PATH=/path/to/chromium node tests/laosiji-popup.browser.cjs
+// Requires a local Playwright installation. No downloads, no real pages.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+const source = fs.readFileSync(path.join(__dirname, '..', 'laosiji-new.js'), 'utf8');
+function segment(first, after) {
+    const start = source.indexOf(first);
+    const end = source.indexOf(after, start);
+    assert.ok(start !== -1 && end > start, first);
+    return source.slice(start, end);
+}
+const app = [
+    segment('const laosijiRecommendations = (() => {', 'const laosijiSubtitleOverlay ='),
+    segment('const Vi=(()=>{', 'et.expose("__LAOSIJI_DIALOG_OPEN_DETAIL__"'),
+    segment('function laosijiJavdbWorkAnchor(', 'Wc.init();'),
+].join('\n').replaceAll('javdb\\d*\\.com', 'fixture\\.invalid');
+const css = source.split('\n').filter(line =>
+    /^\.(jav-card-grid|jav-card|jav-card-cover|jav-card-link|javdb-card-grid|javdb-card-grid \.item \.javdb-card-link\.box)\{/.test(line)
+).join('\n');
+assert.match(css, /\.jav-card-link\{display:flex/);
+const origin = 'https://fixture.invalid';
+const category = '<a href="/tags?c1=7">Azure</a>';
+const row = '<div class="panel-block"><strong>類別</strong><span class="value">' + category +
+    ' <a href="/tags?c1=8">Gold</a></span></div>';
+const detail = `<section class="movie-panel-info" data-code="TEST-01">
+    <div class="panel-block first-block"><span class="value">TEST-01</span></div>
+    <div class="panel-block"><a class="actor-female" href="/actors/a1">Aster</a>
+        <a class="actor-female" href="/actors/b2">Birch</a></div>
+    <div class="panel-block jav-actor-info"><span class="jav-actor-entry" data-actor-id="a1">
+        <strong class="jav-actor-name">Aster:</strong><span class="jav-actor-facts">190cm</span>
+    </span></div><a href="/v/item2">Next</a></section>`;
+const card = id => `<article class="item jav-card javdb-grid-card" data-code="TEST-0${id}">
+    <a class="box jav-card-link javdb-card-link" href="/v/item${id}">
+        <div class="cover jav-card-cover javdb-cover-frame"></div>
+        <div class="video-title">TEST-0${id}</div>
+    </a>${id === 1 ? category : ''}</article>`;
+const list = `<style>${css}</style><div class="movie-list jav-card-grid javdb-card-grid"
+    style="--jav-card-columns:2">${card(1)}${card(2)}</div>`;
+
+// Only storage, application services and layout helpers are stubs. The dialog
+// capture listener, iframe load callback, model and card renderers run in Chromium.
+function services(seed) {
+    const data = new Map(seed ?? [
+        ['laosijiRecommendations.settings.v1', { enabled: true, epoch: 'test' }],
+        ['laosijiRecommendations.data.v1.test.work.TEST-02', { code: 'TEST-02', tags: ['Silver'], updatedAt: Date.now() }],
+    ]);
+    const getCode = card => card?.matches('.item') ? card.dataset.code : undefined;
+    Object.assign(window, {
+        GM_getValue: (key, fallback) => structuredClone(data.get(key) ?? fallback),
+        GM_setValue: (key, value) => data.set(key, structuredClone(value)),
+        GM_listValues: () => [...data.keys()], GM_deleteValue: key => data.delete(key),
+        GM_addValueChangeListener() {},
+        Q: { dialogOpenDetail: true }, n: f => f, or: f => e => e.key === 'Escape' && f(e),
+        Xe: (id, textContent) => document.head.append(Object.assign(document.createElement('style'), { id, textContent })),
+        rt: text => text, hn() {}, gn() {}, Be: console.error, Tn: { hide() {} },
+        ue: { extractCode: text => text.match(/TEST-\d+/)?.[0] }, at: { getCardCode: getCode },
+        deps: {
+            resource: {
+                getState: () => ({}), getSourceAdapter: () => null, isWorkBlacklisted: () => false, whenReady: async () => {},
+            },
+            actorInfoEnabled: () => true, panelCode: panel => panel.querySelector('.first-block .value')?.textContent,
+            list: (doc = document) => doc.querySelector('.movie-list'), getCode, readScore: () => ({}),
+            detailCode: () => 'TEST-01', applyCardLayout() {}, hideCoverPreview() {}, cachedPreview: () => '',
+        },
+    });
+}
+
+async function run(browser) {
+    const context = await browser.newContext({ offline: true, serviceWorkers: 'block', viewport: { width: 920, height: 800 } });
+    const requests = [];
+    const errors = [];
+    const page = await context.newPage();
+    page.setDefaultTimeout(3500);
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const popup = origin + '/v/item1?hideNav=1';
+    const next = origin + '/v/item2';
+    const native = origin + '/tags?c1=8';
+    const standalone = origin + '/v/item1';
+    const genre = origin + '/tags?c1=7';
+    const third = origin + '/v/item3';
+    const photos = [origin + '/one.png', origin + '/two.png'];
+    const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const documents = new Map([
+        [third, detail.replaceAll('TEST-01', 'TEST-03').replace('</section>', row + '</section>') +
+            '<div class="tile-images preview-images"><img data-src="/one.png"><img src="/two.png"><img src="/three.png"></div>'],
+        [origin + '/', list],
+        [popup, detail],
+        [standalone, detail.replace('</section>', row + '</section>')],
+        [genre, '<main>Category</main>'],
+        [next, '<section class="movie-panel-info" data-code="TEST-02">' +
+            '<div class="panel-block first-block"><span class="value">TEST-02</span></div>' +
+            row.replace('Azure', 'Silver') + '</section>'],
+        [native, '<main>Tag index</main>'],
+    ]);
+    await context.route('**/*', route => {
+        const url = route.request().url();
+        requests.push(url);
+        if (photos.includes(url)) return route.fulfill({ contentType: 'image/png', body: pixel });
+        if (!documents.has(url)) return route.abort();
+        return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + documents.get(url) });
+    });
+    const visit = async url => {
+        const seed = page.url() === 'about:blank' ? null : await page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
+        await page.goto(url);
+        await page.evaluate(services, seed);
+        await page.evaluate(app + '\nVi.sync(); laosijiJavdbRecommendations(deps);');
+    };
+    await visit(origin + '/');
+    const ordinary = page.locator('.movie-list > .item[data-code="TEST-01"]');
+    const rec = page.locator('.laosiji-rec-card[data-code="TEST-01"]');
+    const tag = (card, name) => card.locator('.laosiji-list-tags button.laosiji-list-tag').filter({ hasText: name });
+    const save = card => card.locator('button').filter({ hasText: '加入待看' });
+    const pressed = async (node, value) => assert.equal(await node.getAttribute('aria-pressed'), String(value));
+    const frame = page.frameLocator('.jav-dialog-open-frame');
+    const popupTag = label => frame.locator('.laosiji-detail-tag-preferences button').filter({ hasText: label });
+    const popupSave = frame.locator('button.laosiji-popup-save');
+    const open = async card => {
+        await card.locator('.jav-card-cover').click();
+        await frame.locator('html.jav-dialog-popup-page').waitFor({ state: 'attached' });
+        await frame.locator('.movie-panel-info').evaluate((panel, html) => panel.insertAdjacentHTML('beforeend', html), row);
+        assert.equal(await frame.locator('a[href*="/tags?"]').first().getAttribute('href'), '/tags?c1=7');
+    };
+    await page.locator('.movie-list').evaluate((grid, html) => grid.insertAdjacentHTML('beforeend', html), card(3));
+    await page.locator('.movie-list > .item[data-code="TEST-03"] .laosiji-list-preferences').waitFor();
+    assert.deepEqual(errors, []);
+    const checkBounds = async target => {
+        const bounds = await target.evaluate(card => {
+            const footer = card.querySelector('.laosiji-list-preferences');
+            return [card.getBoundingClientRect().bottom, footer?.getBoundingClientRect().bottom];
+        });
+        assert.ok(bounds[0] + 1 >= bounds[1], 'card / footer bottoms: ' + bounds);
+    };
+    await checkBounds(ordinary);
+    await checkBounds(rec);
+    await page.setViewportSize({ width: 390, height: 800 });
+    const dynamic = page.locator('.movie-list > .item[data-code="TEST-03"]');
+    await checkBounds(ordinary);
+    await checkBounds(dynamic);
+    await save(dynamic).click();
+    assert.equal(await save(dynamic).textContent(), '已加入待看');
+    await save(dynamic).click();
+    await tag(page.locator('.movie-list > .item[data-code="TEST-02"]'), 'Silver').waitFor();
+    assert.equal(await page.locator('.movie-list > .item[data-code="TEST-03"] button.laosiji-list-tag').count(), 0);
+    const batch = () => page.locator('.laosiji-rec-card').evaluateAll(cards => cards.map(card => card.dataset.code));
+    const initial = await batch();
+    await tag(ordinary, 'Azure').click();
+    await pressed(tag(ordinary, 'Azure'), true);
+    await pressed(tag(rec, 'Azure'), true);
+    await tag(rec, 'Azure').click();
+    await pressed(tag(ordinary, 'Azure'), false);
+    await tag(rec, 'Azure').click();
+    assert.deepEqual(await batch(), initial);
+    await save(ordinary).click();
+    assert.equal(await save(rec).textContent(), '已加入待看');
+    assert.deepEqual(requests, [origin + '/']);
+    await open(rec);
+    await pressed(popupTag('Azure'), true);
+    await pressed(popupTag('Gold'), false);
+    assert.equal(await popupSave.textContent(), '已加入待看');
+    await popupSave.click();
+    await popupTag('Gold').click();
+    await pressed(popupTag('Gold'), true);
+    await page.locator('.jav-dialog-open-close').click();
+    assert.equal(await save(ordinary).textContent(), '加入待看');
+    await pressed(tag(ordinary, 'Gold'), true);
+    await pressed(tag(rec, 'Gold'), true);
+    await save(rec).click();
+    await open(ordinary);
+    await pressed(popupTag('Gold'), true);
+    await popupTag('Azure').click();
+    await pressed(popupTag('Azure'), false);
+    await frame.getByText('Next', { exact: true }).click();
+    await pressed(popupTag('Silver'), false);
+    assert.equal(await popupSave.textContent(), '加入待看');
+    await popupSave.click();
+    assert.equal(await save(page.locator('.movie-list > .item[data-code="TEST-02"]')).textContent(), '已加入待看');
+    assert.equal(await save(ordinary).textContent(), '已加入待看');
+    await frame.locator('a[href="/tags?c1=8"]').click();
+    await frame.getByText('Tag index').waitFor();
+    assert.equal(await popupSave.count(), 0);
+    assert.equal(await popupTag('Gold').count(), 0);
+    await page.keyboard.press('Escape');
+    await page.locator('.jav-dialog-open-frame').waitFor({ state: 'detached' });
+    await pressed(tag(ordinary, 'Azure'), false);
+    await pressed(tag(rec, 'Azure'), false);
+    for (const target of [ordinary, rec]) {
+        await target.locator('details.laosiji-card-metadata summary').click();
+        const actor = id => target.locator('.laosiji-actor[data-actor-id="' + id + '"]');
+        assert.match(await actor('a1').innerText(), /190cm/);
+        assert.doesNotMatch(await actor('b2').innerText(), /190cm/);
+        assert.equal(new URL(await actor('a1').locator('a').first().getAttribute('href'), origin).href, origin + '/actors/a1');
+    }
+    assert.equal(page.url(), origin + '/');
+    assert.deepEqual(requests, [origin + '/', popup, popup, next, native]);
+    await dynamic.locator('details.laosiji-card-metadata summary').click();
+    await dynamic.locator('.laosiji-load-metadata').click();
+    await tag(dynamic, 'Azure').waitFor();
+    const expected = [origin + '/', popup, popup, next, native, third];
+    assert.deepEqual(requests, expected);
+    const stills = dynamic.locator('details.laosiji-card-stills');
+    const toggle = stills.locator('summary');
+    const verifyImages = async () => {
+        await stills.locator('img').nth(1).waitFor();
+        const sizes = await stills.locator('img').evaluateAll(images => Promise.all(images.map(async image => {
+            await image.decode();
+            return image.naturalWidth;
+        })));
+        assert.deepEqual(sizes, [1, 1]);
+        assert.deepEqual(requests, [...expected, ...photos]);
+    };
+    await toggle.click();
+    await verifyImages();
+    await toggle.click();
+    await toggle.click();
+    await verifyImages();
+    // Only explicit choices persist. Ranking reasons update on a fresh batch.
+    await visit(origin + '/');
+    await pressed(tag(ordinary, 'Gold'), true);
+    await pressed(tag(ordinary, 'Azure'), false);
+    assert.match(await rec.textContent(), /你偏好的类别 · Gold/);
+    // Standalone details already request the first category list. Fulfill it in memory.
+    const genreLoaded = page.waitForResponse(genre);
+    await visit(standalone);
+    await genreLoaded;
+    const gold = page.locator('.laosiji-detail-tag-preferences button').filter({ hasText: 'Gold' });
+    await pressed(gold, true);
+    await gold.click();
+    await pressed(gold, false);
+    await visit(origin + '/');
+    await pressed(tag(rec, 'Gold'), false);
+    assert.doesNotMatch(await rec.textContent(), /你偏好的类别 · Gold/);
+    assert.deepEqual(requests, [...expected, ...photos, origin + '/', standalone, genre, origin + '/']);
+    assert.deepEqual(errors, []);
+    console.log('PASS: offline cards, popup loads, state sync, actor isolation and shared thumbnail cache');
+}
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--disable-gpu'] });
+    try { await run(browser); } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
