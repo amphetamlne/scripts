@@ -40,7 +40,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 color:#eef3fa;background:#191f28;border:1px solid #687583;border-radius:8px;padding:14px}
             .laosiji-browse-settings::backdrop {background:#0009}
             .laosiji-browse-settings h2,.laosiji-browse-settings h3 {color:inherit;margin:0 0 6px}
-            .laosiji-browse-settings fieldset {border:0;margin:8px 0;padding:5px 0;border-top:1px solid #8886}
+            .laosiji-browse-settings fieldset {border:0;margin:12px 0;padding:5px 0;border-top:1px solid #8886}
+            .laosiji-browse-settings legend {padding:0 6px 0 0;font-weight:650}
+            .laosiji-browse-settings .laosiji-preset-actions {display:flex;flex-wrap:wrap;gap:6px}
             .laosiji-browse-settings label {display:flex;align-items:center;gap:8px;margin:7px 0}
             .laosiji-browse-settings input,.laosiji-browse-settings select {min-width:auto}
             .laosiji-browse-settings footer {display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -1660,21 +1662,41 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
     get('cockpit').onclick = () => launchCockpit();
     get('native-cockpit').onclick = openNativeCockpit;
-    const settingsFields = [
-        ['nativeEntry', '显示原生列表的驾驶舱入口'],
-        ['autoBoards', '打开原生榜单后自动进驾驶舱'],
-        ['initialView', '驾驶舱默认画面'],
-        ['arrows', '驾驶舱键盘快捷键'],
-        ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
-        ['wheelTurn', '长图边缘重新滚动时切换作品'],
-        ['coverHoverWarm', '列表：停留在封面上时预热'],
-        ['coverClickWarm', '列表：点击封面时预热'],
-        ['autoCategories', '驾驶舱：停留时自动读取缺失类别'],
-        ['preheat', '驾驶舱：预热后续大图'],
-        ['previewWindow', '驾驶舱：预热窗口（含当前）'],
-        ['continuous', '推荐驾驶舱接近末尾时自动续看'],
-        ['libraryTaste', '资源库收藏和已看参与推荐排序'],
+    const settingsGroups = [
+        ['入口与导航', [
+            ['nativeEntry', '显示原生列表的驾驶舱入口'],
+            ['autoBoards', '打开原生榜单后自动进驾驶舱'],
+            ['initialView', '驾驶舱默认画面'],
+            ['arrows', '驾驶舱键盘快捷键'],
+            ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
+            ['wheelTurn', '长图边缘重新滚动时切换作品'],
+        ]],
+        ['预览与流量', [
+            ['coverHoverWarm', '列表：停留在封面上时预热'],
+            ['coverClickWarm', '列表：点击封面时预热'],
+            ['autoCategories', '驾驶舱：停留时自动读取缺失类别'],
+            ['preheat', '驾驶舱：预热后续大图'],
+            ['previewWindow', '驾驶舱：预热窗口（含当前）'],
+        ]],
+        ['推荐与资源库', [
+            ['continuous', '推荐驾驶舱接近末尾时自动续看'],
+            ['libraryTaste', '资源库收藏和已看参与推荐排序'],
+        ]],
     ];
+    const schemeLabels = {balanced:'均衡浏览',saveData:'省流浏览',cockpit:'驾驶舱优先'};
+    const schemeDetails = {
+        balanced:'默认看预览；封面交互可预热，驾驶舱预热窗口 8 张，并自动读取缺失类别。',
+        saveData:'默认看卡片；关闭列表和后续大图预热、关闭自动读取类别。仍可手动打开预览和读取类别。',
+        cockpit:'默认看预览；不预热列表，驾驶舱预热窗口 8 张，并自动读取缺失类别。',
+    };
+    const schemeKeys = Object.keys(model.previewProfiles.balanced);
+    function applyBrowseEffects(keys) {
+        if (keys.some(name => ['coverHoverWarm','coverClickWarm'].includes(name))) coverIntents?.suspend();
+        if (keys.some(name => ['preheat','previewWindow','autoCategories'].includes(name))) cockpit?.syncPreviewOptions();
+        if (keys.includes('libraryTaste')) { stable = false; excludedBatch.clear(); }
+        if (keys.includes('autoBoards')) autoBoardEntry = discovery?.identity;
+        render();
+    }
     laosijiOpenBrowseSettings = () => {
         let panel = document.querySelector('#laosiji-browse-settings');
         if (panel) { if (!panel.open) panel.showModal(); return; }
@@ -1686,18 +1708,35 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         title.textContent = '浏览与推荐设置';
         const note = document.createElement('p');
         note.textContent = '收藏、已看和黑名单仍由资源管理维护。即使关闭收藏信号，黑名单及已看仍不会进推荐；待看只保存本机，不等同站点收藏。';
-        const group = document.createElement('fieldset');
+        const groups = document.createDocumentFragment();
+        const presets = document.createElement('fieldset');
+        const presetsTitle = document.createElement('legend');
+        presetsTitle.textContent = '浏览方案';
+        const profileLine = document.createElement('p');
+        const selectLabel = document.createElement('label');
+        selectLabel.textContent = '选择方案';
+        const scheme = document.createElement('select');
+        for (const [value,text] of [['','选择方案…'], ...Object.entries(schemeLabels)]) {
+            const option = document.createElement('option'); option.value = value; option.textContent = text; scheme.append(option);
+        }
+        selectLabel.append(scheme);
+        const explanation = document.createElement('p');
+        explanation.id = 'laosiji-scheme-effect';
+        scheme.setAttribute('aria-describedby', explanation.id);
+        const presetButtons = document.createElement('div');
+        presetButtons.className = 'laosiji-preset-actions';
         const status = document.createElement('p');
         status.setAttribute('role','status');
         const rows = new Map();
         const footer = document.createElement('footer');
-        function action(label, handler) {
+        let previousScheme = null;
+        function action(label, handler, container = footer) {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'button is-small';
             button.textContent = label;
             button.onclick = handler;
-            footer.append(button);
+            container.append(button);
             return button;
         }
         function update() {
@@ -1710,39 +1749,75 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 if (name === 'previewWindow') input.disabled = !options.preheat;
             }
             enable.textContent = model.config().enabled ? '暂停推荐与反馈' : '启用推荐与反馈';
+            const active = model.previewProfile(options);
+            profileLine.textContent = '当前预览方案：' + (schemeLabels[active] || '自定义');
+            const picked = scheme.value;
+            explanation.textContent = picked ? schemeDetails[picked] : '先看方案会改变什么，再应用。不影响键位、推荐、待看或资源库。';
+            apply.disabled = !picked || picked === active;
+            undo.hidden = !previousScheme;
         }
-        for (const [name, label] of settingsFields) {
-            const row = document.createElement('label');
-            const select = name === 'initialView' || name === 'previewWindow';
-            const input = document.createElement(select ? 'select' : 'input');
-            input.name = name;
-            if (select) {
-                const choices = name === 'initialView' ? [['preview','三源预览'], ['card','卡片']] : [4,6,8].map(size => [size, size + ' 张']);
-                for (const [value, text] of choices) {
-                    const item = document.createElement('option'); item.value = value; item.textContent = text; input.append(item);
-                }
-            } else input.type = 'checkbox';
-            input.onchange = () => {
-                try {
-                    model.setBrowseOption(name, name === 'previewWindow' ? Number(input.value) : select ? input.value : input.checked);
-                    if (['coverHoverWarm','coverClickWarm'].includes(name)) coverIntents?.suspend();
-                    if (['preheat','previewWindow','autoCategories'].includes(name)) cockpit?.syncPreviewOptions();
-                    if (name === 'libraryTaste') { stable = false; excludedBatch.clear(); }
-                    if (name === 'autoBoards') autoBoardEntry = discovery?.identity;
-                    status.textContent = '本机设置已保存';
-                    render();
-                } catch { status.textContent = '未能保存设置'; }
-                update();
-            };
-            row.append(input, label);
-            group.append(row);
-            rows.set(name, input);
+        scheme.onchange = update;
+        const apply = action('应用方案', () => {
+            try {
+                const desired = model.previewProfiles[scheme.value];
+                if (!desired) return;
+                const before = model.browseOptions();
+                const old = Object.fromEntries(schemeKeys.map(key => [key,before[key]]));
+                if (!model.setBrowseOptions(desired)) throw new Error('invalid scheme');
+                previousScheme = old;
+                applyBrowseEffects(schemeKeys);
+                status.textContent = '已应用「' + schemeLabels[scheme.value] + '」';
+            } catch { status.textContent = '未能应用方案'; }
+            update();
+        }, presetButtons);
+        const undo = action('撤销方案', () => {
+            if (!previousScheme) return;
+            try {
+                if (!model.setBrowseOptions(previousScheme)) throw new Error('invalid scheme');
+                previousScheme = null;
+                applyBrowseEffects(schemeKeys);
+                status.textContent = '已恢复应用前的预览设置';
+            } catch { status.textContent = '未能恢复方案'; }
+            update();
+        }, presetButtons);
+        presets.append(presetsTitle,profileLine,selectLabel,explanation,presetButtons);
+        for (const [section, fields] of settingsGroups) {
+            const group = document.createElement('fieldset');
+            const legend = document.createElement('legend');
+            legend.textContent = section;
+            group.append(legend);
+            groups.append(group);
+            for (const [name, label] of fields) {
+                const row = document.createElement('label');
+                const select = name === 'initialView' || name === 'previewWindow';
+                const input = document.createElement(select ? 'select' : 'input');
+                input.name = name;
+                if (select) {
+                    const choices = name === 'initialView' ? [['preview','三源预览'], ['card','卡片']] : [4,6,8].map(size => [size, size + ' 张']);
+                    for (const [value, text] of choices) {
+                        const item = document.createElement('option'); item.value = value; item.textContent = text; input.append(item);
+                    }
+                } else input.type = 'checkbox';
+                input.onchange = () => {
+                    try {
+                        if (!model.setBrowseOption(name, name === 'previewWindow' ? Number(input.value) : select ? input.value : input.checked))
+                            throw new Error('invalid setting');
+                        if (schemeKeys.includes(name)) previousScheme = null;
+                        applyBrowseEffects([name]);
+                        status.textContent = '本机设置已保存';
+                    } catch { status.textContent = '未能保存设置'; }
+                    update();
+                };
+                row.append(input, label);
+                group.append(row);
+                rows.set(name, input);
+            }
         }
         const enable = action('', () => { get('enable').click(); update(); });
         if (resource.open) action('管理收藏与黑名单', () => { panel.close(); resource.open('works'); });
         action('关闭', () => panel.close());
         panel.addEventListener('close', () => panel.remove(), {once:true});
-        panel.append(title, group, note, status, footer);
+        panel.append(title, presets, groups, note, status, footer);
         document.body.append(panel);
         update();
         panel.showModal();

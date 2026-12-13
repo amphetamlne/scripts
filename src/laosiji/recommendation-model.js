@@ -19,13 +19,25 @@ const laosijiRecommendations = (() => {
         }));
         return options;
     }
-    function setBrowseOption(key, value) {
-        if (!Object.hasOwn(browseDefaults, key)) return false;
-        if (key === 'previewWindow' ? ![4,6,8].includes(value)
-            : typeof browseDefaults[key] === 'boolean' ? typeof value !== 'boolean' : !['preview','card'].includes(value)) return false;
-        GM_setValue(settingsKey, { ...config(), browse: { ...browseOptions(), [key]: value } });
+    const previewProfiles = Object.freeze({
+        balanced:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:true,coverClickWarm:true,preheat:true,previewWindow:8}),
+        saveData:Object.freeze({initialView:'card',autoCategories:false,coverHoverWarm:false,coverClickWarm:false,preheat:false}),
+        cockpit:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:false,coverClickWarm:false,preheat:true,previewWindow:8}),
+    });
+    function previewProfile(options = browseOptions()) {
+        return Object.keys(previewProfiles).find(name =>
+            Object.entries(previewProfiles[name]).every(([key,value]) => options[key] === value)) || '';
+    }
+    function setBrowseOptions(patch) {
+        const entries = Object.entries(patch || {});
+        if (!entries.length || entries.some(([key,value]) => !Object.hasOwn(browseDefaults, key)
+            || (key === 'previewWindow' ? ![4,6,8].includes(value)
+                : typeof browseDefaults[key] === 'boolean' ? typeof value !== 'boolean' : !['preview','card'].includes(value)))) return false;
+        const configNow = config();
+        GM_setValue(settingsKey, { ...configNow, browse: { ...configNow.browse, ...browseOptions(), ...Object.fromEntries(entries) } });
         return true;
     }
+    const setBrowseOption = (key,value) => setBrowseOptions({[key]:value});
     const workCode = value => String(value || '').trim().toUpperCase().replace(/[\s_-]+/g, '-')
         .replace(/^FC2-(\d+)$/, 'FC2-PPV-$1');
     const dataKey = (epoch, type, id) => `${dataPrefix}${epoch}.${type}.${id}`;
@@ -624,7 +636,7 @@ const laosijiRecommendations = (() => {
         return panel;
     }
 
-    return { javdb, config, browseOptions, setBrowseOption, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
+    return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
         record, collectData, mergeWork, rememberWorks, features, rank, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };

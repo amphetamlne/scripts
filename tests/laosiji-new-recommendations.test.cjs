@@ -1118,3 +1118,27 @@ test('continuous recommendations can rewind to the first item after many additio
     assert.equal(get('progress').textContent,'1 / 57');
     assert.equal(get('previous').disabled,true);
 });
+
+test('预览方案一次写入且保留窗口、键位、资源排序和未知设置；坏字段不会部分应用', () => {
+    const settings = 'laosijiRecommendations.settings.v1';
+    const page = rankingPage(['FIRST-1'], {
+        seed:[[settings,{enabled:true,epoch:'test',browse:{arrows:false,libraryTaste:false,previewWindow:4,futureOption:'keep'}}]],
+    });
+    const m=page.model;
+    assert.equal(m.previewProfile(),'');
+    const before=page.writes.length;
+    assert.equal(m.setBrowseOptions({preheat:false,previewWindow:99}),false);
+    assert.equal(page.writes.length,before);
+    assert.equal(m.browseOptions().preheat,true);
+    assert.equal(m.setBrowseOptions(m.previewProfiles.saveData),true);
+    assert.equal(page.writes.length,before+1);
+    assert.equal(m.previewProfile(),'saveData');
+    const state=page.values.get(settings);
+    assert.equal(state.enabled,true);
+    assert.equal(state.epoch,'test');
+    assert.equal(state.browse.arrows,false);
+    assert.equal(state.browse.libraryTaste,false);
+    assert.equal(state.browse.previewWindow,4);
+    assert.equal(state.browse.futureOption,'keep');
+    assert.equal(page.requests(),0);
+});

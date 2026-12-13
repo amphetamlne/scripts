@@ -717,6 +717,42 @@ async function run(browser) {
     await settingsMenu.click();
     await page.getByRole('button', {name:'浏览与推荐设置',exact:true}).click();
     const preferences = page.getByRole('dialog',{name:'浏览与推荐设置'});
+    const savedBeforeProfiles = await page.evaluate(() => GM_listValues().filter(k=>k.includes('.saved.')).sort()
+        .map(k=>[k,GM_getValue(k)]));
+    const profile = preferences.getByRole('combobox',{name:'选择方案'});
+    const applyProfile = preferences.getByRole('button',{name:'应用方案',exact:true});
+    const homeClick = preferences.getByRole('checkbox',{name:'列表：点击封面时预热'});
+    const taste = preferences.getByRole('checkbox',{name:'资源库收藏和已看参与推荐排序'});
+    await taste.uncheck();
+    assert.equal(await applyProfile.isDisabled(),true);
+    await profile.selectOption('saveData');
+    assert.equal(await homeClick.isChecked(),true);
+    await preferences.getByText(/仍可手动打开预览和读取类别/).waitFor();
+    await applyProfile.click();
+    assert.equal(await homeClick.isChecked(),false);
+    assert.equal(await taste.isChecked(),false);
+    assert.equal(await preferences.getByLabel('驾驶舱默认画面').inputValue(),'card');
+    await preferences.getByText('当前预览方案：省流浏览',{exact:true}).waitFor();
+    await preferences.getByRole('button',{name:'撤销方案'}).click();
+    assert.equal(await homeClick.isChecked(),true);
+    assert.equal(await taste.isChecked(),false);
+    await profile.selectOption('cockpit');
+    await applyProfile.click();
+    const hover = preferences.getByRole('checkbox',{name:'列表：停留在封面上时预热'});
+    assert.equal(await hover.isChecked(),false);
+    assert.equal(await preferences.getByRole('checkbox',{name:'驾驶舱：预热后续大图'}).isChecked(),true);
+    await hover.check();
+    await preferences.getByText('当前预览方案：自定义',{exact:true}).waitFor();
+    assert.equal(await preferences.getByRole('button',{name:'撤销方案'}).isVisible(),false);
+    await profile.selectOption('balanced');
+    await applyProfile.click();
+    await preferences.getByText('当前预览方案：均衡浏览',{exact:true}).waitFor();
+    assert.equal(await taste.isChecked(),false);
+    assert.deepEqual(await page.evaluate(() => GM_listValues().filter(k=>k.includes('.saved.')).sort()
+        .map(k=>[k,GM_getValue(k)])),savedBeforeProfiles);
+    // Keep the legacy network-specific fixtures pinned to their original configuration.
+    await taste.check();
+    await preferences.getByRole('checkbox',{name:'驾驶舱：停留时自动读取缺失类别'}).uncheck();
     const autoBoards = preferences.getByRole('checkbox',{name:'打开原生榜单后自动进驾驶舱'});
     assert.equal(await autoBoards.isChecked(), false);
     const nativeEntry = preferences.getByRole('checkbox',{name:'显示原生列表的驾驶舱入口'});
