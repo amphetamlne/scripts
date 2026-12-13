@@ -28,7 +28,9 @@ const additional = ['Gold', 'Amber', 'Copper', 'Indigo', 'Ivory', 'Lilac', 'Slat
     ' <a href="/tags?c1=' + (i + 8) + '">' + label + '</a>').join('');
 const row = '<div class="panel-block"><strong>類別</strong><span class="value">' + category +
     additional + '</span></div>';
-const detail = `<section class="movie-panel-info" data-code="TEST-01">
+const detailFacts = '<div class="panel-block"><strong>日期:</strong><span class="value">2026-10-10</span></div>'
+    + '<div class="panel-block"><strong>時長:</strong><span class="value">90 分鐘</span></div>';
+const detail = `<section class="movie-panel-info" data-code="TEST-01">${detailFacts}
     <div class="panel-block first-block"><span class="value">TEST-01</span></div>
     <div class="panel-block"><a class="actor-female" href="/actors/a1">Aster</a>
         <a class="actor-female" href="/actors/b2">Birch</a></div>
@@ -75,6 +77,9 @@ function services(seed) {
                 {label:'Fixture A',url:'https://launcher.invalid/search?q='+code},
                 {label:'Fixture B',url:'https://launcher.invalid/info/'+code},
                 {label:'Reject',url:'javascript:void(0)'},
+            ]}, {key:'video',label:'视频站',items:[
+                {label:'Video A',url:'https://launcher.invalid/a/'+code},
+                {label:'Video B',url:'https://launcher.invalid/b/'+code},
             ]}],
         },
     });
@@ -120,7 +125,7 @@ async function run(browser) {
         [genre, '<main>Category</main>'],
         [next, '<section class="movie-panel-info" data-code="TEST-02">' +
             '<div class="panel-block first-block"><span class="value">TEST-02</span></div>' +
-            row.replace('Azure', 'Silver') + '</section>'],
+            row.replace('Azure', 'Silver') + detailFacts + '</section>'],
         [native, '<main>Tag index</main>'],
         [daily, chartNav + chartCards(2,1) + `<a class="pagination-next" href="${daily2}">下一页</a>`],
         [daily2, chartNav + chartCards(3)],
@@ -225,6 +230,8 @@ async function run(browser) {
             ['加入待看', '多推类似', '不感兴趣']);
         await checkBounds(item);
     }
+    await ordinary.getByRole('button',{name:'预览 4 星'}).click();
+    await page.waitForFunction(() => document.querySelector('.laosiji-rec-card[data-code="TEST-01"] [aria-label="预览 4 星"]')?.getAttribute('aria-pressed') === 'true');
     await choose(ordinary, tag(ordinary, 'Slate'), '多推这个标签');
     await pressed(tag(rec, 'Slate'), true);
     await choose(rec, tag(rec, 'Slate'), '少推这个标签');
@@ -267,6 +274,7 @@ async function run(browser) {
     await pressed(popupTag('Azure'), true);
     await pressed(popupTag('Gold'), false);
     assert.equal(await popupSave.textContent(), '已加入待看');
+    await pressed(frame.getByRole('button',{name:'预览 4 星'}),true);
     await popupSave.click();
     await choose(frame, popupTag('Gold'), '多推这个标签');
     await pressed(popupTag('Gold'), true);
@@ -368,6 +376,9 @@ async function run(browser) {
     assert.equal(await primary.getAttribute('target'), '_blank');
     assert.equal(await primary.getAttribute('rel'), 'noopener noreferrer');
     assert.equal(await links.getByText('Reject').count(), 0);
+    assert.equal(await links.getByRole('link',{name:'Video B'}).isVisible(),true);
+    assert.equal(await cockpit.getByRole('button',{name:'预览 4 星'}).isVisible(),true);
+    assert.match(await cockpit.locator('[data-cockpit="facts"]').textContent(), /2026-10-10/);
     assert.ok((await cockpit.locator('[data-cockpit="media"]').boundingBox()).width > 1450);
     assert.equal(await cockpit.locator('iframe').count(), 0);
     await mode('tools').click();
@@ -498,9 +509,23 @@ async function run(browser) {
     await page.waitForFunction(() => document.querySelector('[data-cockpit="picture"]').scrollTop > 100);
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
     await picture.evaluate(view => { view.scrollTop = view.scrollHeight; });
-    // A fresh wheel gesture at the edge still doesn't change works.
-    await page.mouse.wheel(0,120);
+    // The first edge pulse arms only. A fast tail cannot switch, even with large deltas.
+    const wheelBurst = (delta, count) => picture.evaluate((view, [deltaY,n]) => {
+        for (let i=0;i<n;i++) view.dispatchEvent(new WheelEvent('wheel',{deltaY,deltaMode:0,bubbles:true,cancelable:true}));
+    }, [delta,count]);
+    await wheelBurst(140,5);
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    await page.waitForTimeout(320);
+    await wheelBurst(140,1);
+    await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-02'}).waitFor();
+    await picture.locator('img.rec-cockpit-sheet').waitFor();
+    assert.equal(await picture.evaluate(view=>view.scrollTop),0);
+    await wheelBurst(-140,4);
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await page.waitForTimeout(740);
+    await wheelBurst(-140,1);
+    await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-01'}).waitFor();
+    assert.ok(await picture.evaluate(view=>view.scrollHeight-view.clientHeight-view.scrollTop < 4));
     await picture.evaluate(view => { view.scrollTop = 100; });
     await page.keyboard.press('ArrowDown');
     await page.waitForFunction(() => document.querySelector('[data-cockpit="picture"]').scrollTop > 350);
@@ -597,6 +622,25 @@ async function run(browser) {
     await page.locator('[data-rec="native-cockpit"]').click();
     await pressed(mode('card'),true);
     await cockpit.locator('[data-cockpit="close"]').click();
+    assert.deepEqual(errors, []);
+    await visit(origin + '/');
+    await page.evaluate(() => {
+        GM_deleteValue('laosijiRecommendations.data.v1.test.saved.TEST-01');
+        GM_deleteValue('laosijiRecommendations.data.v1.test.feedback.TEST-01');
+        window.dispatchEvent(new Event('focus'));
+    });
+    await ordinary.getByRole('button',{name:'从这张开始'}).click();
+    assert.equal(await picture.evaluate(el => document.activeElement === el),true);
+    await page.keyboard.press('Space');
+    assert.equal(await page.evaluate(() => GM_getValue('laosijiRecommendations.data.v1.test.saved.TEST-01').saved),true);
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => GM_getValue('laosijiRecommendations.data.v1.test.feedback.TEST-01').action),'more');
+    await page.keyboard.press('z');
+    assert.equal(await page.evaluate(() => GM_getValue('laosijiRecommendations.data.v1.test.feedback.TEST-01',null)),null);
+    await page.keyboard.press('4');
+    await pressed(cockpit.getByRole('button',{name:'预览 4 星'}),true);
+    await page.keyboard.press('Escape');
+    assert.equal(await cockpit.isVisible(),false);
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }

@@ -107,6 +107,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-still-tools {display:flex;justify-content:space-between;gap:8px;width:100%}
             .laosiji-still-tools button {background:transparent;color:inherit;border:1px solid #8886;border-radius:4px}
             .laosiji-cast {margin:4px 0}
+            .laosiji-cover-rating {flex:1 0 100%;font-size:12px;line-height:1.45}
+            .laosiji-cover-rating > div {display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+            .laosiji-cover-rating button {background:transparent;color:inherit;border-color:#8887;min-height:24px;padding:2px 5px}
+            .laosiji-cover-rating button[aria-pressed="true"] {color:#fbbf24;border-color:currentColor}
+            .laosiji-cover-rating button[hidden], .laosiji-cover-rating[hidden] {display:none!important}
             .laosiji-list-tag,.laosiji-load-metadata {font:inherit;max-width:100%;padding:2px 6px;border:1px solid #8886;
                 border-radius:5px;background:transparent;color:inherit;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
             .laosiji-list-tag:hover,.laosiji-load-metadata:hover {background:#8882}
@@ -149,6 +154,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         </div>
         <div data-rec="tag-preferences" class="laosiji-rec-actions" role="group" aria-label="已选推荐类别" hidden></div>
         <div data-rec="status" role="status"></div>
+        <div data-rec="detail-rating" hidden></div>
         <div class="laosiji-rec-actions" data-rec="actors" aria-label="推荐演员" hidden></div>
         <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
     const get = name => shelf.querySelector(`[data-rec="${name}"]`);
@@ -321,6 +327,34 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         return { rating: score.rating >= 0 && score.rating <= 5 ? score.rating : null, votes, reviews };
     }
 
+    function readDetailFacts(panel) {
+        const labels = [
+            [/^(?:日[期]|發行日|发行日|上映日期)$/, '日期'],
+            [/^(?:時長|时长|播放時長|播放时长|片長|片长)$/, '时长'],
+            [/^(?:導演|导演)$/, '导演', 'directors'],
+            [/^(?:片商|製作商|制作商)$/, '片商', 'makers'],
+            [/^(?:發行|发行|發行商|发行商)$/, '发行', 'publishers'],
+            [/^(?:系列)$/, '系列', 'series'],
+            [/^(?:評分|评分)$/, '站点评分'],
+        ];
+        const result = new Map();
+        for (const row of panel.querySelectorAll('.panel-block, .field')) {
+            const heading = row.querySelector('strong, .label');
+            const field = model.clean(heading?.textContent).replace(/[：:]$/, '');
+            const spec = labels.find(([pattern]) => pattern.test(field));
+            if (!spec || result.has(spec[1])) continue;
+            const node = row.querySelector('.value') || heading?.nextElementSibling;
+            const text = model.clean(node?.textContent);
+            if (!text) continue;
+            const rawHref = node?.querySelector('a[href]')?.getAttribute('href') || node?.getAttribute('href');
+            const href = spec[2] ? model.absoluteUrl(rawHref) : '';
+            const url = href ? new URL(href) : null;
+            result.set(spec[1], { label:spec[1], text, href:url?.origin === location.origin
+                && url.pathname.startsWith('/' + spec[2] + '/') ? url.href : '' });
+        }
+        return [...result.values()];
+    }
+
     function readDetail(doc, url, fallbackCode) {
         const panel = doc.querySelector('.movie-panel-info, .video-panel');
         if (!panel) return null;
@@ -337,6 +371,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             actorLabels,
             tags: model.categoryNames(genreLinks.map(anchor => anchor.textContent)),
             tagsAuthoritative: genreLinks.length > 0,
+            detailFacts: readDetailFacts(panel),
             series: model.clean(panel.querySelector('a[href*="/series/"]')?.textContent),
             maker: model.clean(panel.querySelector('a[href*="/makers/"]')?.textContent),
             ...readQuality(panel),
@@ -534,7 +569,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             details.style.cssText = 'padding:0 8px;font-size:12px';
         } else article.append(link);
         article.append(cardMetadata.createFooter());
-        if (model.hasCoverOpening(work.code)) article.append(model.renderCoverRating(work.code));
         article.dataset.code = work.code;
         if (view === 'recommended') {
             article.dataset.rank = String(position);
@@ -730,9 +764,26 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
+    function syncRating(host, code, enabled, { compact = false, owner = document } = {}) {
+        let rating = host?.querySelector('.laosiji-cover-rating');
+        if (rating && (rating.dataset.ratingCode !== code || rating.dataset.ratingEpoch !== model.config().epoch)) {
+            rating.remove();
+            rating = null;
+        }
+        if (!rating && enabled && code && host) {
+            rating = model.renderCoverRating(code, { compact, owner });
+            host.append(rating);
+        }
+        if (rating) {
+            rating.hidden = !enabled;
+            if (enabled) rating.syncRating?.();
+        }
+    }
+
     function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false) {
         cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing);
         media.bind(footer, work, enabled);
+        if (!spotlightMissing) syncRating(footer, work.code, enabled, {compact:true});
     }
 
     function syncStartButton(footer, card, work, enabled, kind) {
@@ -831,7 +882,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
 
     function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {}, feedbackByCode = new Map() }) {
-        if (popup?.button) syncSave(popup.button, popup.work, savedCodes, enabled);
+        if (popup?.button) {
+            syncSave(popup.button, popup.work, savedCodes, enabled);
+            syncRating(popup.rating, popup.work.code, enabled, {owner:popup.page});
+        }
         cockpit?.syncFeedback();
         for (const [card, work] of listed) {
             let footer = card.querySelector('.laosiji-list-preferences');
@@ -861,6 +915,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             '.laosiji-detail-tag-preferences {display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;gap:5px;margin-top:5px}',
             '.laosiji-detail-tag-preferences button {white-space:normal;height:auto;max-width:100%;overflow-wrap:anywhere}',
             '.laosiji-popup-save {margin:6px 8px}',
+            '.laosiji-cover-rating {padding:4px 8px;font-size:12px}',
+            '.laosiji-cover-rating>div {display:flex;flex-wrap:wrap;gap:4px;align-items:center}',
+            '.laosiji-cover-rating [hidden],.laosiji-cover-rating[hidden]{display:none!important}',
             '.laosiji-detail-tag-preferences [aria-pressed=true],.laosiji-popup-save[aria-pressed=true] {background:#157454;color:white;border-color:#157454}',
             '.laosiji-detail-tag-preferences [aria-pressed=true]::before {content:"✓ "}',
             tagStyles,
@@ -878,6 +935,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     active.button.type = 'button';
                     active.button.className = 'button is-small laosiji-popup-save';
                     panel.prepend(active.button);
+                    active.rating = page.createElement('div');
+                    active.button.after(active.rating);
                 }
                 const { enabled, epoch } = model.config();
                 if (enabled) {
@@ -935,6 +994,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const { enabled, epoch } = model.config();
         get('enable').textContent = enabled ? '暂停推荐与反馈' : '启用个性化推荐';
         const browse = model.browseOptions();
+        get('detail-rating').hidden = !detail || !enabled;
+        if (detail) syncRating(get('detail-rating'), model.workCode(detailCode()), enabled);
         get('library').hidden = !resource.open;
         get('recommended').hidden = get('saved').hidden = !enabled;
         get('recommended').setAttribute('aria-pressed', String(view === 'recommended'));
@@ -1197,10 +1258,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             else anchor.after(shelf);
             applyCardLayout();
             if (home && model.config().enabled) shelf.open = true;
-            if (detail) {
-                const code = model.workCode(detailCode());
-                if (model.hasCoverOpening(code)) shelf.querySelector('[data-rec="status"]').before(model.renderCoverRating(code));
-            }
             render();
             return;
         }
@@ -1283,6 +1340,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const combined = model.mergeWork(work, cached || {});
                 const preferences = model.tagPreferences(model.collectData(epoch).tag);
                 syncCardInfo(footer, combined, library(), preferences, enabled, true);
+                return combined;
             },
             getContext() {
                 const origin = discovery || laosijiJavdbContext(document, location);
@@ -1325,8 +1383,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         ['nativeEntry', '显示原生列表的驾驶舱入口'],
         ['autoBoards', '打开原生榜单后自动进驾驶舱'],
         ['initialView', '驾驶舱默认画面'],
-        ['arrows', '方向键：左右换作品，上下看图'],
+        ['arrows', '驾驶舱键盘快捷键'],
         ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
+        ['wheelTurn', '长图边缘重新滚动时切换作品'],
         ['preheat', '后台预热可见预览和驾驶舱大图'],
         ['libraryTaste', '资源库收藏和已看参与推荐排序'],
     ];
@@ -1361,6 +1420,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 if (name === 'initialView') input.value = options.initialView;
                 else input.checked = options[name];
                 if (name === 'autoBoards') input.disabled = !options.nativeEntry;
+                if (name === 'wheelTurn') input.disabled = !options.wheel;
             }
             enable.textContent = model.config().enabled ? '暂停推荐与反馈' : '启用推荐与反馈';
         }
@@ -1489,7 +1549,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         scheduleRefresh();
     });
     resource.whenReady().then(scheduleRefresh, scheduleRefresh);
-    for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'focus']) {
+    for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'laosiji-preview-rating-change', 'focus']) {
         window.addEventListener(event, scheduleRefresh);
     }
     for (const event of ['pointerdown', 'keydown', 'scroll']) {

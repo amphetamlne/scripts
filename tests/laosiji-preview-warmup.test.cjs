@@ -231,3 +231,28 @@ test('Retry-After pauses all traffic; recovery starts with current only and grad
     assert.equal(pace,2880);
     assert.ok(calls.slice(2).every((item,i) => item.time-calls[i+1].time >= 3600));
 });
+
+
+test('来自既有三源的外部 CDN 只能走浏览器 CORS，拒绝后不会继续探测同域', async () => {
+    const cross = [];
+    const guardFactory = laosijiPreviewBackground(async()=>assert.fail('未知 CDN 不能调用特权请求'), {
+        loadStop:()=>0,loadPace:()=>0,wait:async()=>{},
+        corsRequest:async url=>{
+            cross.push(url);
+            if (url.includes('reject')) throw Error('CORS blocked');
+            return {status:200,ok:true,finalUrl:url,blob:new Blob(['fixture'],{type:'image/jpeg'})};
+        },
+    });
+    const guard = guardFactory(()=>true);
+    const good = 'https://cdn.fixture.example.org/frame.jpg';
+    assert.equal(guard.acceptsImage(good,undefined),false);
+    assert.equal(guard.acceptsImage(good,'unverified'),false);
+    assert.equal(guard.acceptsImage('https://192.168.1.10/frame.jpg','javfree'),false);
+    assert.equal(guard.acceptsImage('https://cdn.fixture.example.org:999/frame.jpg','javfree'),false);
+    assert.equal(guard.acceptsImage(good,'javfree'),true);
+    assert.equal((await guard.forSource('image','javfree')(good)).blob.size,7);
+    const reject = 'https://reject.fixture.example.org/frame.jpg';
+    assert.equal((await guard.forSource('image','javfree')(reject)).onDemandOnly,true);
+    assert.equal(guard.acceptsImage('https://reject.fixture.example.org/other.jpg','javfree'),false);
+    assert.deepEqual(cross,[good,reject]);
+});

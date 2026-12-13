@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.33
+// @version      3.5.34
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -102,6 +102,20 @@ function laosijiPlaybackSite(url) {
         'javrate.com': 'javrate', 'javday.app': 'javday' }[host] || '';
 }
 
+function laosijiStripPlaybackVariant(value) {
+    return String(value || '').replace(/[-_](?:UNCENSORED(?:[-_]LEAK(?:ED)?)?|CENSORED|LEAK(?:ED)?|CHINESE[-_]SUBTITLES?|SUBTITLES?|ENG[-_]SUB|ZH[-_]SUB)$/i, '');
+}
+
+function laosijiPreferredPlaybackSlugs(value, preference) {
+    const slug = String(value || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{1,79}$/.test(slug)) return [];
+    const base = laosijiStripPlaybackVariant(slug);
+    if (base !== slug) return [slug, base]; // Don't rewrite an explicitly chosen variant.
+    if (!/^[a-z]{2,10}-\d{2,5}$/.test(slug) || slug.startsWith('heyzo-')) return [slug];
+    const variants = { uncensored:'uncensored-leak', subtitle:'chinese-subtitle' };
+    return ['uncensored','subtitle'].includes(preference) ? [slug + '-' + variants[preference], slug] : [slug];
+}
+
 function laosijiPlaybackPathCode(url) {
     const routes = {
         missav: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?([^/]+)\/?$/i,
@@ -115,7 +129,7 @@ function laosijiPlaybackPathCode(url) {
     if (!slug) return '';
     let number;
     try { number = decodeURIComponent(slug).toUpperCase(); } catch { return ''; }
-    number = number.replace(/[-_](?:UNCENSORED(?:[-_]LEAK(?:ED)?)?|CENSORED|LEAKED|CHINESE[-_]SUBTITLE|CHINESE[-_]SUBTITLES|SUBTITLE|SUBTITLES|ENG[-_]SUB|ZH[-_]SUB)$/i, '');
+    number = laosijiStripPlaybackVariant(number);
     const fc2 = number.match(/^FC2[-_]?(?:PPV[-_]?)?(\d{6,9})$/);
     if (fc2) return `FC2-PPV-${fc2[1]}`;
     if (site === 'javrate' && !/[-_]/.test(number)) return '';
@@ -139,6 +153,9 @@ function laosijiWebTheater(site) {
     if (!adapter) return;
     const native = '.plyr, .dplayer, .jwplayer, .video-js, .art-video-player, .prism-player, .flowplayer';
     const rootAttr = 'data-laosiji-web-theater';
+    const controlsAttr = 'data-laosiji-web-theater-controls';
+    const timeline = '.plyr__controls,.vjs-control-bar,.jw-controlbar,.dplayer-controller,.art-controls,.prism-controlbar,.fp-controls,.player-controls,[data-player-controls]';
+    let theaterControls, nativeVideo;
     const siteAttr = 'data-laosiji-web-theater-active';
     const lineAttr = 'data-laosiji-web-theater-lines';
     const ancestorAttr = 'data-laosiji-web-theater-unclip';
@@ -179,6 +196,8 @@ function laosijiWebTheater(site) {
             video[${rootAttr}],[${rootAttr}] video{max-width:100%!important;max-height:100%!important;
                 object-fit:contain!important;background:#000!important}
             [${rootAttr}] video,[${rootAttr}] iframe{width:100%!important;height:100%!important}
+            [${rootAttr}] [${controlsAttr}]{position:absolute!important;left:0!important;right:0!important;bottom:0!important;
+                top:auto!important;z-index:4!important;max-width:100%;box-sizing:border-box}
             [${rootAttr}]:popover-open{border:0!important}
             [${rootAttr}]:popover-open::backdrop{background:#000}
             #laosiji-web-theater-tools{position:fixed;top:max(8px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));
@@ -254,6 +273,31 @@ function laosijiWebTheater(site) {
             lines.setAttribute('aria-expanded', String(Boolean(show && lineList)));
         }
 
+        function syncControls(player) {
+            const controls = player?.querySelector(timeline);
+            if (theaterControls && theaterControls !== controls) {
+                theaterControls.removeAttribute(controlsAttr);
+                theaterControls = null;
+            }
+            if (controls && theaterControls !== controls) {
+                const css = getComputedStyle(controls);
+                // A sibling in normal flow otherwise falls below the newly full-height media.
+                if (/^(static|relative)$/.test(css.position) &&
+                    (controls.parentElement === player || controls.getBoundingClientRect().bottom > player.getBoundingClientRect().bottom + 1)) {
+                    controls.setAttribute(controlsAttr, '');
+                    theaterControls = controls;
+                }
+            }
+            if (nativeVideo && nativeVideo !== player) {
+                nativeVideo.controls = false;
+                nativeVideo = null;
+            }
+            if (player?.tagName === 'VIDEO' && !player.controls) {
+                player.controls = true;
+                nativeVideo = player;
+            }
+        }
+
         function updateView(player, wanted) {
             const next = Boolean(player && wanted);
             if (activePlayer && (activePlayer !== player || !next)) activePlayer.removeAttribute(rootAttr);
@@ -261,6 +305,7 @@ function laosijiWebTheater(site) {
             if (next) player.setAttribute(rootAttr, '');
             tools.hidden = !player;
             const raised = syncJavRateLayers(next ? player : undefined);
+            syncControls(next ? player : null);
             if (next !== visible || activePlayer !== player) {
                 for (const ancestor of unclip) ancestor.removeAttribute(ancestorAttr);
                 for (const ancestor of clipped) ancestor.removeAttribute(clipAttr);
@@ -338,6 +383,9 @@ function laosijiWebTheater(site) {
             const known = [...document.querySelectorAll(adapter.roots)];
             const usable = known.filter(node => size(node) && (site === 'supjav' || site === '123av'
                 || node.matches(native) || node.querySelector('video, iframe[src]')));
+            const wrapped = usable.filter(node => node.querySelector(timeline));
+            if (wrapped.includes(activePlayer)) return activePlayer;
+            if (wrapped.length) return wrapped.sort((a, b) => size(b) - size(a))[0];
             if (usable.includes(activePlayer)) return activePlayer;
             if (usable.length) return usable.sort((a, b) => size(b) - size(a))[0];
             const individual = [...document.querySelectorAll('video, main iframe[allowfullscreen][src], article iframe[allowfullscreen][src]')];
@@ -421,10 +469,11 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         await wait(Math.max(0, slot - Date.now()));
         if (guard.stopped()) return unavailable();
         if (job.image) {
-            if (guard.acceptsImage?.(code) === false) return { ...unavailable(), onDemandOnly: true };
+            if (guard.acceptsImage?.(code, job.provenance) === false) return { ...unavailable(), onDemandOnly: true };
             try {
-                const response = await guard.forSource('image')(code);
-                return !guard.stopped() && response?.blob ? { blob: response.blob } : unavailable();
+                const response = await guard.forSource('image', job.provenance)(code);
+                return !guard.stopped() && response?.blob ? { blob: response.blob }
+                    : { ...unavailable(), onDemandOnly: Boolean(response?.onDemandOnly) };
             } catch { return unavailable(); }
         }
         const order = [...new Set(sources())];
@@ -463,21 +512,24 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = false; pump(); });
     }
 
-    const get = (code, visible, prioritized = !visible, image = false) => {
+    const get = (code, visible, prioritized = !visible, image = false, provenance) => {
         const id = image ? String(code || '') : String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
         const cacheId = image ? 'image:' + id : id;
         const quick = !image && sessionRead(id);
-        if (quick) return Promise.resolve({ url: quick, source: null });
+        if (quick) return Promise.resolve().then(() => read(`thumb_preview_v1_${id}`)).then(entry =>
+            ({url:quick, source:valid(entry) && entry.value.url === quick ? entry.value.source : null}),
+        () => ({url:quick, source:null}));
         const subscriber = { live: visible || (() => true), order: prioritized ? ++priorityOrder : 0 };
         const channel = !visible ? 'manual' : prioritized ? 'focused' : visible;
         const existing = inFlight.get(cacheId);
         if (existing) {
+            if (provenance && !existing.provenance) existing.provenance = provenance;
             existing.subscribers.set(channel, subscriber);
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code: id, subscribers, image };
+        const job = { code: id, subscribers, image, provenance };
         job.live = () => [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
@@ -494,12 +546,45 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         inFlight.set(cacheId, job);
         return job.task;
     };
-    get.image = (url, visible, prioritized = false) => get(url, visible, prioritized, true);
+    get.image = (url, visible, prioritized = false, source) => get(url, visible, prioritized, true, source);
     return get;
+}
+
+async function laosijiCorsPreviewImage(url, limit) {
+    const response = await fetch(url, {
+        mode:'cors', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+        signal:AbortSignal.timeout(6000),
+    });
+    const headers = [...response.headers].map(([name,value]) => name + ': ' + value).join('\n');
+    const info = {status:response.status, ok:response.ok, finalUrl:response.url, responseHeaders:headers};
+    if (!response.ok || /^retry-after:/im.test(headers)) return info;
+    if (!/^image\/(?:jpeg|png|webp|avif)(?:;|$)/i.test(response.headers.get('content-type') || '')
+        || Number(response.headers.get('content-length')) > limit || !response.body) {
+        void response.body?.cancel();
+        return {...info, onDemandOnly:true};
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+        for (;;) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (total > limit) {
+                await reader.cancel();
+                return {...info, onDemandOnly:true};
+            }
+            chunks.push(value);
+        }
+        const blob = new Blob(chunks, {type:response.headers.get('content-type').split(';',1)[0]});
+        return {...info, blob};
+    } finally { reader.releaseLock(); }
 }
 
 function laosijiPreviewBackground(request, {
     now = Date.now, wait = delay => new Promise(done => setTimeout(done, delay)),
+    corsRequest = typeof fetch === 'function' ? laosijiCorsPreviewImage : null,
     loadStop = () => { try { return sessionStorage.getItem('laosijiPreviewWarmStop'); } catch {} },
     saveStop = until => { try { sessionStorage.setItem('laosijiPreviewWarmStop', String(until)); } catch {} },
     loadPace = () => { try { return sessionStorage.getItem('laosijiPreviewWarmPace'); } catch {} },
@@ -507,12 +592,23 @@ function laosijiPreviewBackground(request, {
 } = {}) {
     const hosts = new Set(['javfree.me', 'www.javfree.me', 'javstore.net', 'www.javstore.net', 'projectjav.com', 'www.projectjav.com']);
     const baseline = 1200, maxBytes = 4 * 1024 * 1024;
+    const corsFailures = new Set();
+    const publicMediaHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
+    const sourceNames = new Set(['javfree','javstore','projectjav']);
     let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0;
     let pace = Math.max(baseline, Math.min(14400, Number(loadPace()) || baseline));
     let recovering = Boolean(stoppedUntil), successes = 0;
     const blocked = () => now() < stoppedUntil;
     function allowed(url) {
         return url.protocol === 'https:' && hosts.has(url.hostname) && !url.username && !url.password && !url.port;
+    }
+
+    function corsEligible(url, provenance) {
+        return Boolean(corsRequest && sourceNames.has(provenance) && !corsFailures.has(url.hostname)
+            && url.protocol === 'https:' && !url.username && !url.password && !url.port
+            && publicMediaHost.test(url.hostname)
+            && !/\.(?:local|internal|localhost|home|lan|test|invalid|onion|arpa)$/i.test(url.hostname)
+            && /\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname));
     }
 
     function stop(retry) {
@@ -532,16 +628,18 @@ function laosijiPreviewBackground(request, {
             stopped,
             blocked,
             retryAt: () => blocked() ? stoppedUntil : 0,
-            acceptsImage: input => { try { return allowed(new URL(input)); } catch { return false; } },
-            forSource(kind = 'page') {
+            acceptsImage: (input, source) => {
+                try { const url = new URL(input); return allowed(url) || corsEligible(url, source); }
+                catch { return false; }
+            },
+            forSource(kind = 'page', provenance) {
                 let requests = 0;
                 const image = kind === 'image';
                 return async input => {
                     if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
                     const url = new URL(input);
-                    if (!allowed(url)) {
-                        throw new Error('Unexpected preview URL');
-                    }
+                    const browser = image && !allowed(url) && corsEligible(url, provenance);
+                    if (!browser && !allowed(url)) throw new Error('Unexpected preview URL');
                     if (++requests > (image ? 1 : 2)) throw new Error('Preview source budget reached');
                     const slot = Math.max(nextRequest, now());
                     nextRequest = slot + pace;
@@ -552,9 +650,18 @@ function laosijiPreviewBackground(request, {
                         responseType: 'arraybuffer',
                         onprogress(event) { if (event.loaded > maxBytes) { oversized = true; pending?.abort?.(); } },
                     } : {};
-                    pending = request(url.href, { anonymous: true, redirect: 'error', timeout: 6000, ...binary });
-                    if (oversized) pending?.abort?.();
-                    const response = await pending;
+                    let response;
+                    if (browser) {
+                        try { response = await corsRequest(url.href, maxBytes); }
+                        catch {
+                            corsFailures.add(url.hostname);
+                            return {onDemandOnly:true};
+                        }
+                    } else {
+                        pending = request(url.href, { anonymous:true, redirect:'error', timeout:6000, ...binary });
+                        if (oversized) pending?.abort?.();
+                        response = await pending;
+                    }
                     if (oversized) throw new Error('Preview image too large');
                     const headers = String(response?.responseHeaders || '');
                     const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
@@ -564,7 +671,10 @@ function laosijiPreviewBackground(request, {
                         || !image && /<input[^>]*type=["']?password\b/i.test(response.responseText || '')) stop(retry);
                     if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
                     let result = response;
-                    if (image) {
+                    if (image && browser) {
+                        if (response.onDemandOnly || !response.blob?.size || response.blob.size > maxBytes) return {onDemandOnly:true};
+                        result = {blob:response.blob};
+                    } else if (image) {
                         const mime = headers.match(/^content-type:\s*(image\/(?:jpeg|png|webp|avif))(?:[;\s]|$)/im)?.[1];
                         const bytes = response.response;
                         if (!mime || !bytes?.byteLength || bytes.byteLength > maxBytes) throw new Error('Unsupported preview image');

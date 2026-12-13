@@ -6,7 +6,7 @@ const laosijiRecommendations = (() => {
     const javdb = /^(?:www\.)?javdb\d*\.com$/i.test(location.hostname);
     const config = () => GM_getValue(settingsKey, { enabled: false, epoch: 'initial' });
     const browseDefaults = {
-        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, preheat: true, libraryTaste: true,
+        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, libraryTaste: true,
     };
     function browseOptions() {
         const stored = config().browse || {};
@@ -140,6 +140,7 @@ const laosijiRecommendations = (() => {
             series: work.series || previous?.series || '',
             maker: work.maker || previous?.maker || '',
             genreUrl: work.genreUrl || previous?.genreUrl || '',
+            detailFacts: work.detailFacts?.length ? work.detailFacts : previous?.detailFacts,
             rating: work.rating ?? previous?.rating ?? null,
             votes: work.votes ?? previous?.votes ?? 0,
             reviews: work.reviews ?? previous?.reviews ?? 0,
@@ -541,22 +542,29 @@ const laosijiRecommendations = (() => {
         return enabled && GM_getValue(dataKey(epoch, 'cover', code), null)?.updatedAt > Date.now() - 30 * 60000;
     }
 
-    function renderCoverRating(code) {
+    function renderCoverRating(code, { compact = false, owner = document } = {}) {
         const state = config();
         const key = dataKey(state.epoch, 'review', code);
-        const panel = document.createElement('details');
+        const panel = owner.createElement('section');
         panel.className = 'laosiji-cover-rating';
-        panel.style.cssText = 'padding:5px 8px;font-size:12px';
-        const summary = document.createElement('summary');
-        summary.textContent = '预览反馈（选填）';
-        const fields = document.createElement('div');
-        fields.className = 'buttons';
-        const reason = document.createElement('select');
+        panel.dataset.ratingCode = code;
+        panel.dataset.ratingEpoch = state.epoch;
+        panel.setAttribute('aria-label', '本机预览评分');
+        const label = owner.createElement('span');
+        const fields = owner.createElement('div');
+        const status = owner.createElement('span');
+        status.setAttribute('role', 'status');
+        const reason = owner.createElement('select');
         reason.setAttribute('aria-label', '反馈原因');
-        reason.append(new Option('选择原因（可选）', ''), ...Object.entries(coverReasons).map(([value, text]) => new Option(text, value)));
-        let saved = GM_getValue(key, null);
+        for (const [value, text] of [['','选择原因（可选）'], ...Object.entries(coverReasons)]) {
+            const option = owner.createElement('option');
+            option.value = value;
+            option.textContent = text;
+            reason.append(option);
+        }
+        let saved;
         const stars = Array.from({ length: 5 }, (_, index) => {
-            const button = document.createElement('button');
+            const button = owner.createElement('button');
             button.type = 'button';
             button.className = 'button is-small';
             button.setAttribute('aria-label', `预览 ${index + 1} 星`);
@@ -564,34 +572,41 @@ const laosijiRecommendations = (() => {
             fields.append(button);
             return button;
         });
+        const clear = owner.createElement('button');
+        clear.type = 'button';
+        clear.className = 'button is-small';
+        clear.textContent = '清除评分';
         function update() {
+            saved = GM_getValue(key, null);
             stars.forEach((star, index) => {
                 star.textContent = index < (saved?.stars || 0) ? '★' : '☆';
                 star.setAttribute('aria-pressed', String(index + 1 === saved?.stars));
             });
             reason.value = saved?.reason || '';
-            summary.textContent = saved ? `预览反馈 · ${saved.stars} 星` : '预览反馈（选填）';
+            clear.hidden = !saved;
+            label.textContent = saved ? `我的评分 · ${saved.stars} 星` : '我的评分';
         }
-        function save(value) {
+        function commit(value) {
             const current = config();
             if (!current.enabled || current.epoch !== state.epoch) return;
-            saved = { code, stars: value, reason: reason.value, updatedAt: Date.now() };
-            GM_setValue(key, saved);
-            update();
+            try {
+                if (value) GM_setValue(key, value);
+                else GM_deleteValue(key);
+                status.textContent = value ? '已保存' : '已清除';
+                update();
+                if (window.dispatchEvent && typeof CustomEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('laosiji-preview-rating-change', {detail:code}));
+                }
+            } catch { status.textContent = '评分未保存，可重试'; }
+        }
+        function save(value) {
+            commit({ code, stars: value, reason: compact ? GM_getValue(key, null)?.reason || '' : reason.value, updatedAt: Date.now() });
         }
         reason.onchange = () => { if (saved) save(saved.stars); };
-        const clear = document.createElement('button');
-        clear.type = 'button';
-        clear.className = 'button is-small';
-        clear.textContent = '清除评分';
-        clear.onclick = () => {
-            if (config().epoch !== state.epoch) return;
-            GM_deleteValue(key);
-            saved = null;
-            update();
-        };
-        fields.append(reason, clear);
-        panel.append(summary, fields);
+        clear.onclick = () => commit(null);
+        fields.append(...(compact ? [] : [reason]), clear);
+        panel.append(label, fields, status);
+        panel.syncRating = update;
         update();
         return panel;
     }

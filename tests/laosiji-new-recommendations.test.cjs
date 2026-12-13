@@ -572,7 +572,7 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(get('progress').textContent, '1 / 2');
     assert.equal(get('boards').hidden, true);
     assert.equal(get('previous').disabled, true);
-    assert.equal(get('close').focused, true);
+    assert.equal(get('picture').focused, true);
     assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
     get('mode-card').click();
     assert.equal(get('zoom').hidden, false);
@@ -953,6 +953,28 @@ test('关闭资源库排序信号不取消黑名单和已看门槛', () => {
     const run = libraryTaste => model.rank(works,library,[],{event:[],feedback:[],libraryTaste,limit:4},()=>false,()=>0);
     assert.ok(run(true).find(work=>work.code==='B-1').score > run(false).find(work=>work.code==='B-1').score);
     assert.deepEqual([...run(false).map(work=>work.code)].sort(),['A-1','B-1']);
+});
+
+test('纯键盘可待看、改分和撤销，不劫持已聚焦按钮', () => {
+    const page = rankingPage(['ONE-1','TWO-2']);
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const modal = page.body.children.at(-1);
+    const get = name => modal.controls.get(name);
+    const dispatch = (key,target=get('picture')) => {
+        let prevented = false;
+        modal.handlers.get('keydown')({key,target,preventDefault(){prevented=true;}});
+        return prevented;
+    };
+    assert.equal(dispatch('Enter',new (get('next').constructor)('button')),false);
+    assert.equal(dispatch(' '),true);
+    assert.equal(page.values.get(page.key('saved.ONE-1')).saved,true);
+    assert.equal(dispatch('Enter'),true);
+    assert.equal(page.values.get(page.key('feedback.ONE-1')).action,'more');
+    assert.equal(dispatch('z'),true);
+    assert.equal(page.values.has(page.key('feedback.ONE-1')),false);
+    assert.equal(dispatch('4'),true);
+    assert.equal(page.values.get(page.key('review.ONE-1')).stars,4);
+    assert.match(get('title').textContent,/^ONE-1/);
 });
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {
