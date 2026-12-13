@@ -13,9 +13,9 @@ const { laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport }
         '({laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport})', { URL, setTimeout });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('warm and manual previews share two slots and the per-code in-flight/cache entry', async () => {
+test('one slot, manual and focused jobs promote the existing queue entry without duplicating it', async () => {
     const keep = new Map(), starts = [], release = new Map();
-    let active = 0, max = 0, thirdVisible = true;
+    let active = 0, max = 0, thirdVisible = true, foreground = true;
     const get = laosijiPreviewLoader({
         read: async key => keep.get(key),
         write: async (key, value) => keep.set(key, { value, cachedAt: Date.now() }),
@@ -31,19 +31,31 @@ test('warm and manual previews share two slots and the per-code in-flight/cache 
         },
     });
     const first = get('A-1', () => true), second = get('B-2', () => true);
-    assert.equal(get('A-1'), first);
-    const queued = get('C-3', () => thirdVisible);
     await tick();
-    assert.deepEqual(starts, ['A-1', 'B-2']);
-    assert.equal(max, 2);
+    const queued = get('C-3', () => thirdVisible);
+    const ahead = get('D-4', () => true);
+    assert.equal(get('D-4', () => foreground, true), ahead);
+    assert.equal(get('A-1'), first);
+    // A late promotion of the current in-flight job must not start a duplicate
+    // or demote the queued user's next preview.
+    await tick();
+    assert.deepEqual(starts, ['A-1']);
+    assert.equal(max, 1);
     thirdVisible = false;
     release.get('A-1')();
     assert.equal((await first).url, 'https://fixture.invalid/A-1');
     assert.equal((await queued).url, '');
+    await tick();
+    assert.deepEqual(starts, ['A-1', 'D-4']);
+    foreground = false;
+    release.get('D-4')();
+    await ahead;
+    await tick();
+    assert.deepEqual(starts, ['A-1', 'D-4', 'B-2']);
     release.get('B-2')();
     await second;
     assert.equal((await get('A-1', () => true)).url, 'https://fixture.invalid/A-1');
-    assert.deepEqual(starts, ['A-1', 'B-2']);
+    assert.equal(max, 1);
 });
 
 test('viewport schedules only visible cards and does not start queued cards that left view', async () => {
@@ -99,5 +111,58 @@ test('automatic source fetches are allowlisted, anonymous, bounded and stop on l
     await assert.rejects(background(() => true).forSource()(base + 'no-retry'));
     assert.equal(calls.length, 3);
     assert.ok(calls.every(({options}) => options.anonymous && options.redirect === 'error'));
-    assert.deepEqual(waits, [0, 850, 1700]);
+    assert.deepEqual(waits, [0, 1200, 2400]);
+});
+
+
+test('access limits stop queued and manual previews even when the user prioritizes one', async () => {
+    let clock = 1000, stop;
+    const calls = [];
+    const cache = new Map([['CACHED', 'https://fixture.invalid/cached.svg']]);
+    let unblockTransport;
+    const blockedResponse = new Promise(resolve => { unblockTransport = resolve; });
+    const makeBackground = laosijiPreviewBackground(async (url, options) => {
+        calls.push({url, options});
+        return blockedResponse;
+    }, {now: () => clock, wait: async () => {}, loadStop: () => undefined, saveStop: value => { stop = value; }});
+    const get = laosijiPreviewLoader({
+        read: async () => undefined, write: async () => assert.fail('block must not be cached as a miss'),
+        sessionRead: code => cache.get(code), sessionWrite: () => assert.fail('no result'),
+        sources: () => ['sample', 'another'], wait: async () => {}, makeBackground,
+        load: async (source, code, request) => {
+            try { await request('https://projectjav.com/' + source + '/' + code); } catch {}
+        },
+    });
+    const background = get('A-1', () => true);
+    await tick();
+    const focused = get('B-2', () => true, true);
+    const manual = get('C-3');
+    unblockTransport({status: 429, responseHeaders: 'Retry-After: 900'});
+    assert.equal((await background).blocked, true);
+    assert.equal((await focused).blocked, true);
+    assert.equal((await focused).retryAt, 901000);
+    assert.equal((await manual).blocked, true);
+    assert.equal((await get('CACHED')).url, cache.get('CACHED'));
+    clock += 300001;
+    assert.equal((await get('NEW')).blocked, true);
+    assert.equal(stop, 901000);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.anonymous, true);
+    assert.equal(calls[0].options.redirect, 'error');
+});
+
+
+test('rotate the first source on new lookups while keeping fallbacks serial', async () => {
+    const calls = [];
+    const queue = laosijiPreviewLoader({
+        read: async () => undefined, write: async () => {}, sessionRead: () => '', sessionWrite() {},
+        sources: () => ['red', 'green', 'blue'], wait: async () => {},
+        makeBackground: live => ({stopped: () => !live(), blocked: () => false, forSource: () => () => {}}),
+        load: async (source, code) => {
+            calls.push(source + ':' + code);
+            return source === 'red' && code === 'B-2' ? '' : 'https://fixture.invalid/preview';
+        },
+    });
+    for (const id of ['A-1', 'B-1', 'C-1', 'B-2']) await queue(id);
+    assert.deepEqual(calls, ['red:A-1', 'green:B-1', 'blue:C-1', 'red:B-2', 'green:B-2']);
 });

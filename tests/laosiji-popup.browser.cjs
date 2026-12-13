@@ -12,6 +12,8 @@ function segment(first, after) {
     return source.slice(start, end);
 }
 const app = [
+    'void 0;',
+    segment('function laosijiPreviewLoader(', 'const laosijiRecommendations = (() => {'),
     segment('const laosijiRecommendations = (() => {', 'const laosijiSubtitleOverlay ='),
     segment('const Vi=(()=>{', 'et.expose("__LAOSIJI_DIALOG_OPEN_DETAIL__"'),
     segment('function laosijiJavdbWorkAnchor(', 'Wc.init();'),
@@ -48,6 +50,7 @@ function services(seed) {
         ['laosijiRecommendations.settings.v1', { enabled: true, epoch: 'test' }],
         ['laosijiRecommendations.data.v1.test.work.TEST-02', { code: 'TEST-02', tags: ['Silver'], updatedAt: Date.now() }],
     ]);
+    window.previewFixture = { blocked: true, retryAt: Date.now() + 300000 };
     const getCode = card => card?.matches('.item') ? card.dataset.code : undefined;
     Object.assign(window, {
         GM_getValue: (key, fallback) => structuredClone(data.get(key) ?? fallback),
@@ -65,6 +68,7 @@ function services(seed) {
             actorInfoEnabled: () => true, panelCode: panel => panel.querySelector('.first-block .value')?.textContent,
             list: (doc = document) => doc.querySelector('.movie-list'), getCode, readScore: () => ({}),
             detailCode: () => 'TEST-01', applyCardLayout() {}, hideCoverPreview() {}, cachedPreview: () => '',
+            warmPreview: async () => window.previewFixture,
         },
     });
 }
@@ -83,6 +87,7 @@ async function run(browser) {
     const standalone = origin + '/v/item1';
     const genre = origin + '/tags?c1=7';
     const third = origin + '/v/item3';
+    const sheet = origin + '/sheet.svg';
     const photos = [origin + '/one.png', origin + '/two.png'];
     const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const documents = new Map([
@@ -101,6 +106,8 @@ async function run(browser) {
     await context.route('**/*', route => {
         const url = route.request().url();
         requests.push(url);
+        if (url === sheet) return route.fulfill({contentType: 'image/svg+xml',
+            body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
         if (photos.includes(url)) return route.fulfill({ contentType: 'image/png', body: pixel });
         if (!documents.has(url)) return route.abort();
         return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + documents.get(url) });
@@ -275,7 +282,12 @@ async function run(browser) {
     const cockpit = page.locator('#laosiji-recommendation-cockpit');
     const mode = name => cockpit.locator('[data-cockpit="mode-' + name + '"]');
     const toolFrame = cockpit.frameLocator('[data-cockpit="native-tools"] iframe');
-    await pressed(mode('card'), true);
+    await pressed(mode('preview'), true);
+    await cockpit.locator('[data-cockpit="retry"]').waitFor();
+    const beforeRetry = requests.length;
+    await cockpit.locator('[data-cockpit="retry"]').click();
+    assert.equal(requests.length, beforeRetry);
+    await mode('card').click();
     const current = await cockpit.locator('[data-cockpit="title"]').textContent();
     assert.ok(await cockpit.locator('[data-cockpit="card-meta"] button.laosiji-list-tag').first().isVisible());
     assert.equal(await cockpit.locator('iframe').count(), 0);
@@ -300,6 +312,34 @@ async function run(browser) {
     const source = current.includes('TEST-01') ? ordinary : page.locator('.movie-list > .item[data-code="TEST-02"]');
     assert.equal(await tag(source, cockpitLabel).getAttribute('data-tag-direction'), 'less');
     assert.equal(requests.length, cockpitRequests);
+    await page.evaluate(url => { window.previewFixture = { url }; }, sheet);
+    await page.setViewportSize({width: 1912, height: 914});
+    await mode('preview').click();
+    const picture = cockpit.locator('[data-cockpit="picture"]');
+    const info = cockpit.locator('#laosiji-cockpit-info');
+    const infoToggle = cockpit.locator('[data-cockpit="info-toggle"]');
+    await picture.locator('img.rec-cockpit-sheet').waitFor();
+    await picture.locator('img').evaluate(img => img.decode());
+    const wide = await picture.boundingBox();
+    assert.ok(wide.width > 1450 && wide.height > 700, JSON.stringify(wide));
+    await picture.evaluate(view => { view.scrollTop = 300; });
+    assert.equal(await picture.evaluate(view => view.scrollTop), 300);
+    assert.equal(await cockpit.evaluate(modal => modal.scrollTop), 0);
+    assert.equal(await info.isVisible(), true);
+    await infoToggle.click();
+    assert.equal(await info.isVisible(), false);
+    assert.ok((await picture.boundingBox()).width > wide.width + 250);
+    await infoToggle.click();
+    await page.setViewportSize({width: 390, height: 800});
+    assert.ok((await picture.boundingBox()).width > 360);
+    await infoToggle.click();
+    assert.equal(await info.isVisible(), false);
+    assert.ok((await picture.boundingBox()).height > 550);
+    await infoToggle.click();
+    assert.equal(await info.isVisible(), true);
+    assert.ok((await info.boundingBox()).width <= 390);
+    assert.equal(await cockpit.locator('[data-cockpit="title"]').textContent(), current);
+    assert.equal(requests.filter(url => url === sheet).length, 1);
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }

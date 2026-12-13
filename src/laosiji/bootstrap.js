@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.26
+// @version      3.5.27
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -406,55 +406,75 @@ function laosijiWebTheater(site) {
 
 laosijiWebTheater(laosijiPlaybackSite(location));
 
-// Manual preview and viewport warmup share cache, in-flight dedupe and slots.
+// Foreground and warmup share one guarded slot. Priority changes order, never the transport or cooldown.
 function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load, makeBackground, wait = delay => new Promise(done => setTimeout(done, delay)) }) {
     const inFlight = new Map(), jobs = [];
-    let active = 0, nextStart = 0;
+    let active = false, nextStart = 0, priorityOrder = 0, sourceCursor = 0;
     const missing = () => ({ url: '', source: null });
     const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
     async function resolve(code, job) {
-        if (!job.live()) return missing();
+        const guard = makeBackground(job.live);
+        const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0 });
+        if (guard.stopped()) return unavailable();
         const slot = Math.max(nextStart, Date.now());
-        nextStart = slot + 850;
+        nextStart = slot + 1200;
         await wait(Math.max(0, slot - Date.now()));
-        if (!job.live()) return missing();
-        const background = !job.manual;
-        const guard = background ? makeBackground?.(job.live) : null;
-        if (background && !guard) return missing();
-        for (const source of sources()) {
-            if (!job.live() || guard?.stopped()) break;
-            const url = await load(source, code, guard?.forSource());
-            if (url && job.live() && !guard?.stopped()) {
+        if (guard.stopped()) return unavailable();
+        const order = [...new Set(sources())];
+        const start = order.length ? sourceCursor++ % order.length : 0;
+        // Balance normal traffic across the configured sources, not failover around a restriction.
+        for (const source of [...order.slice(start), ...order.slice(0, start)]) {
+            if (guard.stopped()) break;
+            const url = await load(source, code, guard.forSource());
+            if (url && !guard.stopped()) {
                 const result = { url, source };
                 sessionWrite(code, url);
                 await write(`thumb_preview_v1_${code}`, result);
                 return result;
             }
         }
-        if (!background && job.live()) await write(`thumb_preview_v1_${code}`, missing());
-        return { ...missing(), blocked: Boolean(guard?.blocked()) };
+        if (!guard.stopped() && job.priority()) await write(`thumb_preview_v1_${code}`, missing());
+        return unavailable();
     }
+
     function pump() {
-        while (active < 2 && jobs.length) {
-            const index = jobs.findIndex(job => job.manual);
-            const [job] = jobs.splice(Math.max(0, index), 1);
-            active++;
-            resolve(job.code, job).then(job.finish, job.fail).finally(() => { active--; pump(); });
+        if (active) return;
+        for (let i = jobs.length - 1; i >= 0; i--) {
+            if (!jobs[i].live()) {
+                const [stale] = jobs.splice(i, 1);
+                stale.finish(missing());
+            }
         }
+        if (!jobs.length) return;
+        let index = 0, priority = 0;
+        for (let i = 0; i < jobs.length; i++) {
+            const score = jobs[i].priority();
+            if (score > priority) { priority = score; index = i; }
+        }
+        const [job] = jobs.splice(index, 1);
+        active = true;
+        resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = false; pump(); });
     }
-    return (code, visible) => {
+
+    return (code, visible, prioritized = !visible) => {
         const id = String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
         const quick = sessionRead(id);
         if (quick) return Promise.resolve({ url: quick, source: null });
+        const subscriber = { live: visible || (() => true), order: prioritized ? ++priorityOrder : 0 };
+        const channel = !visible ? 'manual' : prioritized ? 'focused' : visible;
         const existing = inFlight.get(id);
         if (existing) {
-            if (!visible) existing.manual = true;
-            else existing.checks.push(visible);
+            existing.subscribers.set(channel, subscriber);
             return existing.task;
         }
-        const job = { code: id, manual: !visible, checks: visible ? [visible] : [] };
-        job.live = () => job.manual || job.checks.some(check => check());
+        const subscribers = new Map([[channel, subscriber]]);
+        const job = { code: id, subscribers };
+        job.live = () => [...subscribers.values()].some(check => check.live());
+        job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
+            const check = subscribers.get(channel);
+            return check?.live() ? check.order : 0;
+        }));
         job.task = Promise.resolve().then(async () => {
             const item = await read(`thumb_preview_v1_${id}`);
             if (valid(item)) return item.value;
@@ -483,6 +503,7 @@ function laosijiPreviewBackground(request, {
     return live => ({
         stopped: () => blocked() || !live(),
         blocked,
+        retryAt: () => blocked() ? stoppedUntil : 0,
         forSource() {
             let requests = 0;
             return async input => {
@@ -491,7 +512,7 @@ function laosijiPreviewBackground(request, {
                 if (url.protocol !== 'https:' || !hosts.has(url.hostname) || url.username || url.password || url.port) throw new Error('Unexpected preview URL');
                 if (++requests > 2) throw new Error('Preview source budget reached');
                 const slot = Math.max(nextRequest, now());
-                nextRequest = slot + 850;
+                nextRequest = slot + 1200;
                 await wait(Math.max(0, slot - now()));
                 if (blocked() || !live()) throw new Error('Preview no longer visible');
                 const response = await request(url.href, { anonymous: true, redirect: 'error', timeout: 6000 });

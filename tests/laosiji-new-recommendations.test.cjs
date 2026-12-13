@@ -141,7 +141,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         warmPreview: options.warmPreview,
     };
     const state = {
-        location, window, deps, URL, URLSearchParams, crypto, performance,
+        location, window, deps, URL, URLSearchParams, crypto, performance, Date: options.Date ?? Date,
         laosijiPreviewViewport: () => ({sync() {}}),
         document: {
             createElement: tag => new Element(tag),
@@ -480,6 +480,8 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(get('boards').hidden, true);
     assert.equal(get('previous').disabled, true);
     assert.equal(get('close').focused, true);
+    assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
+    get('mode-card').click();
     assert.equal(get('zoom').hidden, false);
     get('zoom').click();
     assert.equal(get('picture').dataset.zoom, '1');
@@ -542,20 +544,23 @@ test('驾驶舱空候选显示实况，预览错误不会切换作品或写入�
 
 test('驾驶舱预热当前及后五部，翻到同一作品复用且切回不展示迟到结果', async () => {
     const calls = [];
-    const page = rankingPage(['ONE-1', 'TWO-2', 'THREE-3', 'FOUR-4', 'FIVE-5', 'SIX-6', 'SEVEN-7'], {noPreview: true, warmPreview(code, live) {
-        return new Promise(resolve => calls.push({code, live, resolve}));
+    const page = rankingPage(['ONE-1', 'TWO-2', 'THREE-3', 'FOUR-4', 'FIVE-5', 'SIX-6', 'SEVEN-7'], {noPreview: true, warmPreview(code, live, priority) {
+        return new Promise(resolve => calls.push({code, live, priority, resolve}));
     }});
     page.control('cockpit').click();
     const get = name => page.body.children[0].controls.get(name);
     const initial = get('title').textContent;
-    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
+    assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
     assert.equal(calls.length, 6);
     assert.match(initial, new RegExp(calls[0].code));
-    get('mode-preview').click();
-    assert.equal(calls.length, 6);
+    assert.equal(calls[0].priority, true);
+    assert.equal(calls[1].priority, false);
     assert.equal(calls[0].live(), true);
+    assert.equal(get('external').hidden, true);
     get('mode-card').click();
-    assert.equal(calls[0].live(), true);
+    assert.equal(calls.length, 6);
+    assert.equal(calls[0].live(), false);
+    assert.equal(calls[1].live(), true);
     calls[0].resolve({url: 'https://example.invalid/sheet.png'});
     await new Promise(resolve => setImmediate(resolve));
     assert.match(get('preview').textContent, /往右翻/);
@@ -564,6 +569,51 @@ test('驾驶舱预热当前及后五部，翻到同一作品复用且切回不�
     assert.equal(calls[1].live(), false);
 });
 
+
+test('驾驶舱换下一批不重复，范围用尽后不换掉当前作品', () => {
+    const codes = Array.from({length: 29}, (_, index) => 'BATCH-' + String(index + 1).padStart(2, '0'));
+    const page = rankingPage(codes);
+    page.control('cockpit').click();
+    const get = name => page.body.children[0].controls.get(name);
+    assert.equal(get('progress').textContent, '1 / 24');
+    const seen = new Set([get('title').textContent]);
+    for (let i = 1; i < 24; i++) { get('next').click(); seen.add(get('title').textContent); }
+    assert.equal(seen.size, 24);
+    get('batch').click();
+    assert.equal(get('progress').textContent, '1 / 5');
+    assert.equal(seen.has(get('title').textContent), false);
+    const firstNew = get('title').textContent;
+    get('batch').click();
+    assert.equal(get('title').textContent, firstNew);
+    assert.match(get('batch-status').textContent, /当前范围没有更多/);
+    get('close').click();
+    page.control('cockpit').click();
+    assert.equal(get('progress').textContent, '1 / 5');
+    assert.equal(get('title').textContent, firstNew);
+});
+
+test('驾驶舱阻止冷却期重试，解禁后手动重试当前作品并优先', async () => {
+    let now = Date.now(), calls = [];
+    class Clock extends Date { static now() { return now; } }
+    const retryAt = now + 300000;
+    const page = rankingPage(['ONE-1'], {Date: Clock, noPreview: true, warmPreview(code, live, priority) {
+        calls.push({code, priority});
+        return Promise.resolve(now < retryAt ? {blocked: true, retryAt} : {url: 'https://example.invalid/sheet.png'});
+    }});
+    page.control('cockpit').click();
+    const get = name => page.body.children[0].controls.get(name);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(get('retry').hidden, false);
+    assert.match(get('preview').textContent, /后可手动重试/);
+    get('retry').click();
+    assert.equal(calls.length, 1);
+    now = retryAt;
+    get('retry').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [{code: 'ONE-1', priority: true}, {code: 'ONE-1', priority: true}]);
+    assert.match(get('preview').textContent, /整片抽帧拼图/);
+    assert.equal(get('retry').hidden, true);
+});
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {
     const {model} = rankingPage();

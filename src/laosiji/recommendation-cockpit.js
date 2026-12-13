@@ -6,7 +6,24 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         <style>
         #laosiji-recommendation-cockpit[hidden],#laosiji-recommendation-cockpit [hidden]{display:none!important}
         #laosiji-recommendation-cockpit{position:fixed;inset:0;z-index:10000090;background:#11151b;color:#edf1f6;
-            display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:auto;padding:clamp(10px,2.5vw,32px);gap:12px}
+            display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;overflow:auto;padding:clamp(10px,2.5vw,32px);gap:10px}
+        #laosiji-recommendation-cockpit[data-mode="preview"] {
+            grid-template: "head head" auto "media info" minmax(0,1fr) "foot foot" auto / minmax(0,1fr) clamp(210px,20vw,320px);
+            padding:clamp(8px,1.2vw,20px);overflow:hidden;gap:8px 14px;
+        }
+        #laosiji-recommendation-cockpit[data-mode="preview"] header {grid-area:head}
+        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-media {grid-area:media;min-height:0}
+        #laosiji-recommendation-cockpit[data-mode="preview"] footer {grid-area:foot}
+        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-info {grid-area:info;min-height:0;overflow:auto;overscroll-behavior:contain;box-sizing:border-box}
+        #laosiji-recommendation-cockpit[data-mode="preview"] :is(header,footer,.rec-cockpit-media,.rec-cockpit-info) {width:100%;min-width:0}
+        #laosiji-recommendation-cockpit[data-mode="preview"][data-info="closed"] {
+            grid-template: "head" auto "media" minmax(0,1fr) "foot" auto / minmax(0,1fr);
+        }
+        #laosiji-recommendation-cockpit[data-mode="preview"][data-info="closed"] .rec-cockpit-info {display:none}
+        #laosiji-recommendation-cockpit .rec-cockpit-info {width:min(100%,1060px);margin:0 auto;min-width:0;overflow-wrap:anywhere}
+        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-tools {padding:4px;gap:5px}
+        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-picture:focus-visible {outline:2px solid #a7e2d2;outline-offset:-2px}
+        #laosiji-recommendation-cockpit[data-mode="preview"] img.rec-cockpit-sheet {width:100%;height:auto;max-height:none}
         #laosiji-recommendation-cockpit header,#laosiji-recommendation-cockpit footer{width:min(100%,1060px);margin:0 auto;
             display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
         #laosiji-recommendation-cockpit .rec-cockpit-media{margin:0 auto;width:min(100%,1060px);min-height:140px;
@@ -14,9 +31,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             overscroll-behavior:contain;overflow:hidden}
         #laosiji-recommendation-cockpit .rec-cockpit-picture{min-height:0;display:grid;place-items:center;overflow:auto;touch-action:pan-y}
         #laosiji-recommendation-cockpit img{display:block;max-width:100%;max-height:100%;height:100%;object-fit:contain;user-select:none}
+        #laosiji-recommendation-cockpit .rec-cockpit-picture[data-kind="cover"]{overflow:hidden;contain:paint}
         #laosiji-recommendation-cockpit .rec-cockpit-picture .rec-cockpit-cover{transition:transform .12s}
         @media (hover:hover) {
-            #laosiji-recommendation-cockpit .rec-cockpit-picture:hover .rec-cockpit-cover{transform:scale(1.35)}
+            #laosiji-recommendation-cockpit[data-mode="card"] .rec-cockpit-picture .rec-cockpit-cover:hover{transform:scale(1.2)}
         }
         #laosiji-recommendation-cockpit .rec-cockpit-picture[data-zoom="1"] .rec-cockpit-cover{transform:scale(1.35)}
         @media(prefers-reduced-motion:reduce) {
@@ -39,22 +57,40 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         #laosiji-recommendation-cockpit [data-cockpit="categories"]{overflow-wrap:anywhere}
         #laosiji-recommendation-cockpit button:focus-visible,#laosiji-recommendation-cockpit a:focus-visible{outline:2px solid #a7e2d2;outline-offset:2px}
         @media(max-width:560px){
-            #laosiji-recommendation-cockpit{grid-template-rows:auto minmax(120px,1fr) auto;gap:8px}
+            #laosiji-recommendation-cockpit{grid-template-rows:auto minmax(120px,1fr) auto auto;gap:8px}
             #laosiji-recommendation-cockpit header{align-items:flex-start}
             #laosiji-recommendation-cockpit .rec-cockpit-tools{justify-content:flex-start}
         }
+        @media(max-width:800px){
+            #laosiji-recommendation-cockpit[data-mode="preview"]:not([data-info="closed"]) {
+                grid-template: "head" auto "media" minmax(0,1fr) "foot" auto / minmax(0,1fr);
+            }
+            #laosiji-recommendation-cockpit[data-mode="preview"] header>.rec-cockpit-heading {display:none}
+            #laosiji-recommendation-cockpit[data-mode="preview"] header {display:grid;justify-content:stretch;gap:4px}
+            #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-nav {gap:4px}
+            #laosiji-recommendation-cockpit[data-mode="preview"] button,
+            #laosiji-recommendation-cockpit[data-mode="preview"] .button {font-size:.875rem;padding-inline:6px}
+            #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-info {
+                grid-area:media;align-self:end;justify-self:stretch;max-height:75%;z-index:1;
+                padding:10px;border:1px solid #424b5b;border-radius:6px;background:#11151b;
+            }
+            #laosiji-recommendation-cockpit[data-mode="preview"][data-info="auto"] .rec-cockpit-info {display:none}
+        }
         </style>
         <header>
-            <div><strong>推荐驾驶舱</strong><br><small data-cockpit="context"></small></div>
+            <div class="rec-cockpit-heading"><strong>推荐驾驶舱</strong><br><small data-cockpit="context"></small></div>
             <div class="rec-cockpit-nav" role="group" aria-label="显示方式">
                 <button data-cockpit="mode-preview" type="button" aria-pressed="false">三源预览 →</button>
                 <button data-cockpit="mode-card" type="button" aria-pressed="true">← 卡片</button>
                 <button data-cockpit="mode-tools" type="button" aria-pressed="false" hidden>站内工具</button>
+                <button data-cockpit="info-toggle" type="button" aria-controls="laosiji-cockpit-info" aria-expanded="false" hidden>显示作品信息</button>
             </div>
             <div class="rec-cockpit-nav" aria-label="作品导航">
                 <button data-cockpit="previous" type="button">上一部</button>
                 <output data-cockpit="progress" aria-label="作品进度"></output>
                 <button data-cockpit="next" type="button">下一部</button>
+                <button data-cockpit="batch" type="button">换一批</button>
+                <small data-cockpit="batch-status" role="status" hidden></small>
                 <button data-cockpit="close" type="button">关闭</button>
             </div>
         </header>
@@ -67,11 +103,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <small data-cockpit="preview" role="status"></small>
                 <button data-cockpit="frame-next" type="button" hidden>下一张图</button>
                 <button data-cockpit="external" type="button" hidden>查找三源预览</button>
+                <button data-cockpit="retry" type="button" hidden>手动重试</button>
             </div>
         </section>
-        <footer>
+        <aside id="laosiji-cockpit-info" class="rec-cockpit-info" aria-label="作品信息">
             <div>
                 <h2 data-cockpit="title"></h2>
+                <small data-cockpit="info-context"></small>
                 <small data-cockpit="categories"></small>
                 <small data-cockpit="reason"></small>
             </div>
@@ -79,13 +117,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             <div>
                 <small data-cockpit="feed" role="status"></small>
                 <button data-cockpit="boards" type="button" hidden>读取站内榜单</button>
+                <span data-cockpit="rating"></span>
             </div>
+        </aside>
+        <footer>
             <div class="rec-cockpit-tools">
                 <button data-cockpit="like" type="button" aria-pressed="false">多推类似</button>
                 <button data-cockpit="save" type="button" aria-pressed="false">加入待看</button>
                 <button data-cockpit="dismiss" type="button">不感兴趣</button>
                 <a data-cockpit="detail" class="button" href="#">详情</a>
-                <span data-cockpit="rating"></span>
             </div>
         </footer>`;
     root.setAttribute('role', 'dialog');
@@ -93,6 +133,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     root.setAttribute('aria-label', '推荐驾驶舱');
     const get = key => root.querySelector(`[data-cockpit="${key}"]`);
     const history = [];
+    const pastBatches = new Set();
     const warmResults = new Map();
     const pending = new Map();
     const imageCache = new Map();
@@ -111,7 +152,23 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let generation = 0;
     let shownAt = 0;
     let mediaReady = false;
-    let mode = 'card';
+    let mode = 'preview';
+    let retryAt = 0;
+    root.dataset.info = 'auto';
+    const narrow = window.matchMedia?.('(max-width:800px)');
+    function updateInfoToggle() {
+        const button = get('info-toggle');
+        const open = root.dataset.info === 'open' || (root.dataset.info === 'auto' && !narrow?.matches);
+        button.hidden = mode !== 'preview';
+        button.setAttribute('aria-expanded', String(mode === 'preview' && open));
+        button.textContent = open ? '隐藏作品信息' : '显示作品信息';
+    }
+    narrow?.addEventListener('change', updateInfoToggle);
+    get('info-toggle').onclick = () => {
+        if (mode !== 'preview') return;
+        root.dataset.info = get('info-toggle').getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
+        updateInfoToggle();
+    };
     let releaseTools;
     let exposureTimer;
     let context;
@@ -245,6 +302,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const view = get('picture');
         view.replaceChildren();
         view.dataset.zoom = '0';
+        view.dataset.kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
         const zoom = get('zoom');
         zoom.hidden = !url || !fallback;
         zoom.setAttribute('aria-pressed', 'false');
@@ -266,7 +324,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (!view.contains(image)) return;
             if (!fallback) {
                 get('preview').textContent = '这张图加载失败';
-                get('external').hidden = false;
+                get('external').hidden = !!warmPreview;
             }
             view.replaceChildren();
             zoom.hidden = true;
@@ -302,19 +360,27 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (seconds >= 3) model.record(current.code, entry => { entry.preview = Math.max(entry.preview || 0, Math.min(20, seconds)); });
     }
 
-    function primePreview(code) {
+    function primePreview(code, foreground) {
         const existing = warmResults.get(code);
-        if (existing) return existing;
+        if (existing?.result?.url) return existing.task;
+        if (existing && !foreground) return existing.task;
         const stillAhead = () => !root.hidden && !document.hidden && model.config().enabled
             && history.slice(cursor, cursor + 6).some(work => work.code === code);
-        const task = Promise.resolve(warmPreview(code, stillAhead)).then(result => {
-            if (!result?.url && !stillAhead() && warmResults.get(code) === task) warmResults.delete(code);
+        const record = { result: null };
+        const live = foreground
+            ? () => foreground() && !document.hidden && model.config().enabled
+            : stillAhead;
+        const task = Promise.resolve(warmPreview(code, live, !!foreground)).then(result => {
+            record.result = result;
+            // Access limits are enforced centrally. Don't pin a failed local warmup promise forever.
+            if (!result?.url && warmResults.get(code) === record) warmResults.delete(code);
             return result;
         }, () => {
-            if (warmResults.get(code) === task) warmResults.delete(code);
+            if (warmResults.get(code) === record) warmResults.delete(code);
             return null;
         });
-        warmResults.set(code, task);
+        record.task = task;
+        warmResults.set(code, record);
         return task;
     }
 
@@ -329,7 +395,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (decorateCard && work && mode !== 'tools') decorateCard(get('card-meta'), work);
     }
 
-    function show(work) {
+    function show(work, { retry = false } = {}) {
         if (mode === 'tools' && work?.code !== current?.code) {
             mode = 'card';
             clearTools();
@@ -342,12 +408,19 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         frameIndex = 0;
         previews = [];
         isSheet = false;
-        get('frame-prev').hidden = get('frame-next').hidden = get('external').hidden = true;
+        get('frame-prev').hidden = get('frame-next').hidden = get('external').hidden = get('retry').hidden = true;
+        get('batch-status').textContent = '';
+        get('batch-status').hidden = true;
+        retryAt = 0;
         for (const button of ['like', 'save', 'dismiss', 'detail', 'rating']) get(button).hidden = !work;
         get('previous').disabled = cursor <= 0;
         get('next').disabled = cursor < 0 || cursor + 1 >= history.length;
+        get('batch').disabled = !history.length;
         get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
         get('feed').textContent = work ? '' : '当前范围暂无可推荐作品';
+        root.dataset.mode = mode;
+        get('picture').tabIndex = mode === 'preview' ? 0 : -1;
+        updateInfoToggle();
         get('mode-preview').setAttribute('aria-pressed', String(mode === 'preview'));
         get('mode-card').setAttribute('aria-pressed', String(mode === 'card'));
         get('mode-tools').hidden = !work || !openTools;
@@ -355,7 +428,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('native-tools').hidden = mode !== 'tools';
         get('picture').hidden = get('media-actions').hidden = mode === 'tools';
         syncCardMeta(work);
-        get('preview').textContent = !work ? '' : mode === 'preview' ? '正在读取三源预览…' : '往右翻看这部的预览';
+        get('preview').textContent = !work ? '' : mode === 'preview' ? '三源预览已优先排队…' : '往右翻看这部的预览';
         get('title').textContent = work ? `${work.code} ${work.title || ''}` : '';
         const categories = decorateCard ? [] : model.categoryNames(work?.tags || []).slice(0, 3);
         get('categories').textContent = categories.length ? categories.join(' · ') + '　' : '';
@@ -369,8 +442,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const token = generation;
         const alive = () => !root.hidden && token === generation && current === work;
         exposureTimer = setTimeout(() => { if (alive() && !document.hidden) onVisible(work); }, 900);
-        if (warmPreview) for (const upcoming of history.slice(cursor, cursor + 6)) primePreview(upcoming.code);
-        if (mode !== 'preview') return;
+        if (mode !== 'preview') {
+            if (warmPreview && mode === 'card') {
+                for (const upcoming of history.slice(cursor, cursor + 6)) primePreview(upcoming.code);
+            }
+            return;
+        }
         const existing = GM_getValue(scopeKey('cockpit', 'sheets'), {})[work.code];
         const sheet = model.absoluteUrl(existing?.at > Date.now() - 12 * 3600000 && existing.url || cachedPreview?.(work.code));
         if (sheet) {
@@ -379,8 +456,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             setFrame(0);
         }
         if (warmPreview) {
-            if (sheet) return;
-            primePreview(work.code).then(result => {
+            const foreground = !sheet ? primePreview(work.code, () => alive() && mode === 'preview') : null;
+            if (!retry) for (const upcoming of history.slice(cursor + 1, cursor + 6)) primePreview(upcoming.code);
+            if (!foreground) return;
+            foreground.then(result => {
                 if (!alive() || mode !== 'preview') return;
                 const url = model.absoluteUrl(result?.url);
                 if (url) {
@@ -388,8 +467,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                     isSheet = true;
                     setFrame(0);
                 } else {
-                    get('preview').textContent = result?.blocked ? '来源限制访问，已停止加载' : '暂无三源预览，已显示封面';
-                    get('external').hidden = !!result?.blocked;
+                    if (result?.blocked) {
+                        retryAt = result.retryAt || 0;
+                        showCooldown();
+                        get('retry').hidden = false;
+                    } else get('preview').textContent = '暂无三源预览，已显示封面';
                 }
             }).catch(() => {
                 if (alive() && mode === 'preview') get('preview').textContent = '三源预览暂不可用，已显示封面';
@@ -406,8 +488,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         });
     }
 
+    function showCooldown() {
+        const time = retryAt > Date.now() ? new Date(retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        get('preview').textContent = time
+            ? `来源限制访问，已暂停查询 · ${time} 后可手动重试`
+            : '来源限制访问，已暂停查询 · 可手动重试';
+    }
+
     function refreshBatch(retained) {
-        const batch = candidates(new Set());
+        const batch = candidates(pastBatches);
         const byCode = new Map(batch.map(work => [work.code, work]));
         const stable = history.map(work => byCode.get(work.code)).filter(Boolean);
         const seen = new Set(stable.map(work => work.code));
@@ -427,7 +516,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         current = null;
         generation++;
         root.hidden = true;
-        if (mode === 'tools') mode = 'card';
+        if (mode === 'tools') mode = 'preview';
         clearTools();
         clearTimeout(exposureTimer);
         activeRequest?.abort();
@@ -437,6 +526,29 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     get('close').onclick = close;
     get('next').onclick = next;
+    get('batch').onclick = () => {
+        const excluded = new Set([...pastBatches, ...history.map(work => work.code)]);
+        const batch = candidates(excluded).filter(work => !excluded.has(work.code)).slice(0, 24);
+        if (!batch.length) {
+            const status = get('batch-status');
+            status.hidden = false;
+            status.textContent = '当前范围没有更多作品';
+            return;
+        }
+        for (const work of history) pastBatches.add(work.code);
+        history.splice(0, history.length, ...batch);
+        cursor = 0;
+        if (mode === 'tools') {
+            mode = 'preview';
+            clearTools();
+        }
+        show(history[cursor]);
+    };
+    get('retry').onclick = () => {
+        if (!current || mode !== 'preview' || get('retry').hidden) return;
+        if (Date.now() < retryAt) { showCooldown(); return; }
+        show(current, { retry: true });
+    };
     get('previous').onclick = () => { if (cursor > 0) show(history[--cursor]); };
     get('boards').onclick = () => {
         if (context?.pageOnly || boardBusy) return;
@@ -518,7 +630,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy) * 1.5) setMode(dx < 0 ? 'preview' : 'card');
     });
     get('external').onclick = async () => {
-        if (!current || externalBusy || mode !== 'preview') return;
+        if (warmPreview || !current || externalBusy || mode !== 'preview') return;
         if (Date.now() < nextExternal) { get('preview').textContent = '请稍等几秒再查第三方'; return; }
         const work = current;
         const key = scopeKey('cockpit', 'sheets');
@@ -555,6 +667,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             }
             return;
         }
+        if (isSheet && event.target === get('picture') && ['ArrowUp', 'ArrowDown'].includes(event.key)) return;
         if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest('select,input,textarea,.laosiji-tag-editor')) return;
         if ((event.key === 'ArrowRight' && mode === 'card') || (event.key === 'ArrowLeft' && mode === 'preview')) {
             event.preventDefault();
@@ -575,11 +688,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             const retained = context?.identity === nextContext.identity ? history[cursor]?.code : null;
             if (context?.identity !== nextContext.identity) {
                 history.length = 0;
+                pastBatches.clear();
                 warmResults.clear();
                 cursor = -1;
             }
             context = nextContext;
-            get('context').textContent = context.title;
+            get('context').textContent = get('info-context').textContent = context.title;
             get('boards').hidden = context.pageOnly;
             get('boards').disabled = boardBusy;
             refreshBatch(retained);
