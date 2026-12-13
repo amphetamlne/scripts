@@ -64,7 +64,13 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         return actors;
     }
 
-    const tagState = { more: '多推', less: '少推', neutral: '未设置' };
+    const tagState = { more: '感兴趣（多推）', less: '不感兴趣（少推）', neutral: '未标注' };
+
+    function priorityLabels(labels, preferences, limit) {
+        const direction = label => preferences.get(model.categoryKey(label))?.direction;
+        const groups = ['more', 'less', undefined].map(wanted => labels.filter(label => direction(label) === wanted));
+        return [...groups.flatMap(group => group.slice(0,1)), ...groups.flatMap(group => group.slice(1))].slice(0, limit);
+    }
 
     // Reuse the same inline editor on all surfaces, including same-origin popup documents.
     function syncTags(host, labels, preferences, enabled, doc = document, heading = '') {
@@ -91,6 +97,14 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                 chip.type = 'button';
                 chip.textContent = label;
                 chip.setAttribute('aria-expanded', 'false');
+                chip.setAttribute('aria-keyshortcuts', '+ - 0');
+                chip.addEventListener('keydown', event => {
+                    const direction = {'+':'more','-':'less','0':'neutral'}[event.key];
+                    if (!direction || event.repeat || event.altKey || event.ctrlKey || event.metaKey || chip.disabled) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setCategoryPreference(label, direction);
+                });
                 chip.onclick = event => {
                     event?.preventDefault();
                     event?.stopPropagation();
@@ -112,7 +126,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                     state.textContent = label;
                     const status = doc.createElement('span');
                     status.setAttribute('role', 'status');
-                    const options = new Map(Object.entries({ more: '多推这个标签', less: '少推这个标签', neutral: '取消标签偏好' })
+                    const options = new Map(Object.entries({ more: '感兴趣（多推）', less: '不感兴趣（少推）', neutral: '取消标签偏好' })
                         .map(([direction, text]) => {
                             const button = doc.createElement('button');
                             button.className = 'laosiji-list-tag';
@@ -186,7 +200,24 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         const load = document.createElement('button');
         load.className = 'laosiji-load-metadata';
         load.type = 'button';
-        details.append(summary, cast, load);
+        if (dense) {
+            details.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || !details.open) return;
+                event.preventDefault();
+                event.stopPropagation();
+                details.open = false;
+                summary.focus();
+            });
+            details.addEventListener('focusout', event => {
+                if (event.relatedTarget && !details.contains(event.relatedTarget)) details.open = false;
+            });
+            const body = document.createElement('div');
+            body.className = 'laosiji-card-metadata-body';
+            const extra = document.createElement('span');
+            extra.className = 'laosiji-list-tags laosiji-card-extra-tags';
+            body.append(extra, cast, load);
+            details.append(summary, body);
+        } else details.append(summary, cast, load);
         footer.append(tags, details);
         // Do not cancel default actions on summary or the native actor links.
         footer.addEventListener('click', event => event.stopPropagation());
@@ -198,31 +229,38 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         const [inlineTags, details] = footer.children;
         const tags = tagTarget || inlineTags;
         inlineTags.hidden = !!tagTarget;
-        const [summary, cast, load] = details.children;
+        const dense = footer.classList.contains('laosiji-list-dense');
+        const [summary, panel, button] = details.children;
+        const [extra, cast, load] = dense ? panel.children : [null, panel, button];
         const known = model.categoryNames(work.tags || []);
         if (footer.dataset.work !== work.code) {
             details.open = enabled && spotlightMissing && !known.length;
             footer.dataset.work = work.code;
             delete footer.dataset.labels;
             delete tags.dataset.signature;
+            if (extra) delete extra.dataset.signature;
         }
         // Keep buttons still while a user is interacting with the card.
         const signature = JSON.stringify(known);
         if (footer.dataset.labels !== signature) {
             footer.dataset.labels = signature;
-            const preferred = label => preferences.get(model.categoryKey(label))?.direction === 'more';
-            footer._labels = [...known.filter(preferred), ...known.filter(label => !preferred(label))];
+            const quick = priorityLabels(known, preferences, 5);
+            footer._labels = [...quick, ...known.filter(label => !quick.includes(label))];
         }
         const labels = footer._labels;
-        syncTags(tags, labels, preferences, enabled);
+        syncTags(tags, dense ? labels.slice(0, 5) : labels, preferences, enabled);
+        if (extra) {
+            const rest = labels.slice(5);
+            extra.hidden = !rest.length;
+            syncTags(extra, rest, preferences, enabled);
+        }
 
         const actors = actorsFor(work, state, enabled);
-        const dense = footer.classList.contains('laosiji-list-dense');
         const actorSignature = JSON.stringify([labels.length, actors]);
         if (cast.dataset.signature !== actorSignature) {
             const names = actors.slice(0, 2).map(actor => actor.name).join('、');
             const castSummary = '类别与演员' + (names ? ' · ' + names + (actors.length > 2 ? ' 等' : '') : '');
-            summary.textContent = dense ? '资料' + (labels.length > 3 ? ` +${labels.length - 3}` : '') : castSummary;
+            summary.textContent = dense ? '资料' + (labels.length > 5 ? ` +${labels.length - 5}` : '') : castSummary;
             if (dense) {
                 summary.setAttribute('aria-label', '资料：' + castSummary + (labels.length ? `，共 ${labels.length} 个标签` : ''));
                 summary.title = castSummary + '、剧照和推荐理由';
@@ -266,5 +304,5 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
             load.textContent = result === '已取消' ? '读取本片类别与演员' : result;
         };
     }
-    return { readActors, observeProfiles, createFooter, syncFooter, syncTags };
+    return { readActors, observeProfiles, createFooter, syncFooter, syncTags, priorityLabels };
 }

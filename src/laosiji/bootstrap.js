@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.36
+// @version      3.5.37
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -457,18 +457,19 @@ laosijiWebTheater(laosijiPlaybackSite(location));
 // Foreground and warmup share one guarded slot. Priority changes order, never the transport or cooldown.
 function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load, makeBackground, wait = delay => new Promise(done => setTimeout(done, delay)) }) {
     const inFlight = new Map(), jobs = [];
-    let active = false, nextStart = 0, priorityOrder = 0, sourceCursor = 0;
+    let active = null, nextStart = 0, priorityOrder = 0, sourceCursor = 0;
     const missing = () => ({ url: '', source: null });
     const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
     async function resolve(code, job) {
-        const guard = makeBackground(job.live, job.priority);
+        const signal = job.controller.signal;
+        const guard = makeBackground(job.live, job.priority, signal);
         const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0,
             ...(guard.softPause?.() ? {softPause:true} : {}) });
         if (guard.stopped()) return unavailable();
         const slot = Math.max(nextStart, Date.now());
+        await laosijiPreviewWait(wait, Math.max(0, slot - Date.now()), signal);
+        if (signal.aborted || guard.stopped()) return unavailable();
         nextStart = slot + 1200;
-        await wait(Math.max(0, slot - Date.now()));
-        if (guard.stopped()) return unavailable();
         if (job.image) {
             if (guard.acceptsImage?.(code, job.provenance) === false) return { ...unavailable(), onDemandOnly: true };
             try {
@@ -509,8 +510,8 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             if (score > priority) { priority = score; index = i; }
         }
         const [job] = jobs.splice(index, 1);
-        active = true;
-        resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = false; pump(); });
+        active = job;
+        resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = null; pump(); });
     }
 
     const get = (code, visible, prioritized = !visible, image = false, provenance) => {
@@ -524,14 +525,14 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         const subscriber = { live: visible || (() => true), order: prioritized ? ++priorityOrder : 0 };
         const channel = !visible ? 'manual' : prioritized ? 'focused' : visible;
         const existing = inFlight.get(cacheId);
-        if (existing) {
+        if (existing && !existing.controller.signal.aborted) {
             if (provenance && !existing.provenance) existing.provenance = provenance;
             existing.subscribers.set(channel, subscriber);
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code: id, subscribers, image, provenance };
-        job.live = () => [...subscribers.values()].some(check => check.live());
+        const job = { code: id, subscribers, image, provenance, controller:new AbortController() };
+        job.live = () => !job.controller.signal.aborted && [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
             return check?.live() ? check.order : 0;
@@ -543,18 +544,35 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             }
             if (!job.live()) return missing();
             return new Promise((finish, fail) => { Object.assign(job, { finish, fail }); jobs.push(job); pump(); });
-        }).finally(() => inFlight.delete(cacheId));
+        }).finally(() => { if (inFlight.get(cacheId) === job) inFlight.delete(cacheId); });
         inFlight.set(cacheId, job);
         return job.task;
     };
     get.image = (url, visible, prioritized = false, source) => get(url, visible, prioritized, true, source);
+    get.prune = () => {
+        if (active && !active.live()) active.controller.abort();
+        else pump();
+    };
     return get;
 }
 
-async function laosijiCorsPreviewImage(url, limit) {
+function laosijiPreviewWait(wait, ms, signal) {
+    if (!signal) return wait(ms);
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) { resolve(); return; }
+        const done = () => { signal.removeEventListener('abort', done); resolve(); };
+        signal.addEventListener('abort', done, {once:true});
+        Promise.resolve().then(() => signal.aborted ? undefined : wait(ms)).then(done, error => {
+            signal.removeEventListener('abort', done);
+            reject(error);
+        });
+    });
+}
+
+async function laosijiCorsPreviewImage(url, limit, signal) {
     const response = await fetch(url, {
         mode:'cors', credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
-        signal:AbortSignal.timeout(6000),
+        signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
     });
     const headers = [...response.headers].map(([name,value]) => name + ': ' + value).join('\n');
     const info = {status:response.status, ok:response.ok, finalUrl:response.url, responseHeaders:headers};
@@ -628,10 +646,10 @@ function laosijiPreviewBackground(request, {
         throw new Error('Preview warmup stopped');
     }
 
-    return (live, priority = () => 1) => {
+    return (live, priority = () => 1, signal) => {
         let transientFailure = false;
         const softPause = () => transientFailure || !priority() && now() < softUntil;
-        const stopped = () => blocked() || softPause() || !live() || recovering && !priority();
+        const stopped = () => blocked() || softPause() || signal?.aborted || !live() || recovering && !priority();
         function pauseAfterFailure() {
             transientFailure = true; // Stop this lookup instead of cycling through the other sources.
             slowDown();
@@ -657,9 +675,9 @@ function laosijiPreviewBackground(request, {
                     if (!browser && !allowed(url)) throw new Error('Unexpected preview URL');
                     if (++requests > (image ? 1 : 2)) throw new Error('Preview source budget reached');
                     const slot = Math.max(nextRequest, now());
-                    nextRequest = slot + pace;
-                    await wait(Math.max(0, slot - now()));
+                    await laosijiPreviewWait(wait, Math.max(0, slot - now()), signal);
                     if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
+                    nextRequest = slot + pace;
                     let oversized = false, pending;
                     const binary = image ? {
                         responseType: 'arraybuffer',
@@ -667,28 +685,34 @@ function laosijiPreviewBackground(request, {
                     } : {};
                     let response;
                     if (browser) {
-                        try { response = await corsRequest(url.href, maxBytes); }
-                        catch {
+                        try { response = await corsRequest(url.href, maxBytes, signal); }
+                        catch (error) {
+                            if (signal?.aborted || !live()) throw error;
                             corsFailures.add(url.hostname);
                             return {onDemandOnly:true};
                         }
                     } else {
                         pending = request(url.href, { anonymous:true, redirect:'error', timeout:6000, ...binary });
-                        if (oversized) pending?.abort?.();
+                        const cancel = () => pending?.abort?.();
+                        if (oversized || signal?.aborted) cancel();
+                        signal?.addEventListener('abort', cancel, {once:true});
                         try { response = await pending; }
                         catch (error) {
-                            if (oversized || !live()) throw error;
+                            if (oversized || signal?.aborted || !live()) throw error;
                             pauseAfterFailure();
-                        }
+                        } finally { signal?.removeEventListener('abort', cancel); }
                     }
                     if (oversized) throw new Error('Preview image too large');
                     const headers = String(response?.responseHeaders || '');
                     const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
                     if (retry || response?.status === 429) stop(retry, 60000);
-                    if ((response?.status >= 300 && response.status < 400) || [401, 403].includes(response?.status)
+                    if ([401, 403].includes(response?.status)
                         || response?.finalUrl && new URL(response.finalUrl).origin !== url.origin
                         || !image && /<input[^>]*type=["']?password\b/i.test(response?.responseText || '')) stop('', 300000);
-                    if (!response?.status || response.status >= 500) pauseAfterFailure();
+                    if (signal?.aborted || !live()) throw new Error('Preview no longer visible');
+                    // A generic redirect may just be a canonical URL. Don't follow it
+                    // in the background or turn it into an access-denied cooldown.
+                    if (!response?.status || response.status >= 500 || response.status >= 300 && response.status < 400) pauseAfterFailure();
                     if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
                     let result = response;
                     if (image && browser) {
@@ -697,7 +721,8 @@ function laosijiPreviewBackground(request, {
                     } else if (image) {
                         const mime = headers.match(/^content-type:\s*(image\/(?:jpeg|png|webp|avif))(?:[;\s]|$)/im)?.[1];
                         const bytes = response.response;
-                        if (!mime || !bytes?.byteLength || bytes.byteLength > maxBytes) throw new Error('Unsupported preview image');
+                        if (!mime || !bytes?.byteLength) throw new Error('Unsupported preview image');
+                        if (bytes.byteLength > maxBytes) return {onDemandOnly:true};
                         result = { blob: new Blob([bytes], { type: mime }) };
                     } else if (String(response.responseText || '').length > 2 * 1024 * 1024) throw new Error('Preview not available');
                     if (recovering) {
@@ -717,45 +742,55 @@ function laosijiPreviewBackground(request, {
     };
 }
 
-// Observe cards, not the scroll event; don't enqueue the unseen portion of the list.
-function laosijiPreviewViewport({ warm, enabled, viewport = IntersectionObserver, visiblePage = () => !document.hidden }) {
-    const cards = new Map(), visible = new Set(), processing = new Set(), done = new Set();
-    let halted = false;
-    const live = code => enabled() && visiblePage() && [...visible].some(card => card.isConnected && cards.get(card) === code);
+// No speculative work from viewport visibility. Maintain only the latest cover intent.
+function laosijiPreviewIntent({ warm, prune, enabled, visiblePage = () => !document.hidden,
+    set = setTimeout, clear = clearTimeout, now = Date.now }) {
+    let intent, timer;
+    const recent = new Map();
     const eligible = code => /^[A-Z0-9][A-Z0-9_-]{1,47}$/.test(code || '');
-    function pump() {
-        if (halted || !enabled() || !visiblePage()) return;
-        for (const card of visible) {
-            if (processing.size >= 2) return;
-            const code = cards.get(card);
-            if (!eligible(code) || done.has(code) || processing.has(code) || !live(code)) continue;
-            processing.add(code);
-            Promise.resolve().then(() => warm(code, () => live(code))).then(result => {
-                if (result?.blocked && !result.softPause) halted = true;
-                if (result?.url || live(code)) done.add(code);
-            }, () => { done.add(code); }).finally(() => { processing.delete(code); pump(); });
-        }
+    const active = owner => intent === owner && enabled() && visiblePage() && owner.live()
+        && (!owner.clicked || now() < owner.until);
+    function finish(owner) {
+        if (intent !== owner) return;
+        clear(timer);
+        intent = null;
+        prune?.();
     }
-    const observer = new viewport(entries => {
-        for (const item of entries) {
-            if (item.isIntersecting && item.intersectionRatio >= 0.4) visible.add(item.target);
-            else visible.delete(item.target);
+    function start(owner) {
+        if (!active(owner) || owner.started) return;
+        owner.started = true;
+        Promise.resolve(warm(owner.code, () => active(owner), owner.clicked)).then(result => {
+            if (result?.url || result?.blocked && !result.softPause) {
+                recent.set(owner.code, result.retryAt || now() + 20000);
+                if (recent.size > 100) recent.delete(recent.keys().next().value);
+            }
+        }).catch(() => {});
+    }
+    function assign(code, live, clicked) {
+        if (!eligible(code) || !enabled() || !visiblePage() || (recent.get(code) || 0) > now()) return;
+        const old = intent;
+        if (old?.code === code && active(old)) {
+            if (clicked && !old.clicked) {
+                old.clicked = true;
+                old.until = now() + 8000;
+                clear(timer);
+                start(old);
+                timer = set(() => finish(old), 8000);
+            }
+            return;
         }
-        pump();
-    }, { threshold: 0.4 });
+        clear(timer);
+        const owner = intent = {code,live,clicked,until:now()+8000,started:false};
+        prune?.();
+        if (clicked) {
+            start(owner);
+            timer = set(() => finish(owner), 8000);
+        } else timer = set(() => start(owner), 180);
+    }
     return {
-        sync(entries) {
-            const next = new Map(entries.filter(([, code]) => eligible(code)));
-            for (const card of cards.keys()) if (!next.has(card)) {
-                observer.unobserve(card);
-                visible.delete(card);
-                cards.delete(card);
-            }
-            for (const [card, code] of next) {
-                if (!cards.has(card)) observer.observe(card);
-                cards.set(card, code);
-            }
-            pump();
-        },
+        enter: (code, live) => assign(code, live, false),
+        click: (code, live) => assign(code, live, true),
+        leave(code) { if (intent?.code === code && !intent.clicked) finish(intent); },
+        suspend() { if (intent) finish(intent); },
     };
 }

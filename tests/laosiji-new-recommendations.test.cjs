@@ -59,6 +59,7 @@ class Element {
     getClientRects() { return [1]; }
     focus() { this.focused = true; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); if (name === 'src') delete this.src; }
     addEventListener(type, listener) { this.handlers.set(type, listener); }
     click() { if (!this.disabled) this.onclick?.({ target: this, preventDefault() {}, stopPropagation() {} }); }
     querySelector(selector) {
@@ -152,7 +153,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     };
     const state = {
         location, window, deps, URL, URLSearchParams, crypto, performance: options.performance || performance, Date: options.Date ?? Date,
-        laosijiPreviewViewport: () => ({sync() {}}),
+        laosijiPreviewIntent: () => ({suspend() {}}),
         document: {
             createElement(tag) {
                 const element = new Element(tag);
@@ -270,7 +271,7 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
         const editor = chip.parentElement.querySelector('.laosiji-tag-editor');
         editor.querySelectorAll('button').find(button => button.textContent === label).click();
     };
-    choose(buttons[0], '多推这个标签');
+    choose(buttons[0], '感兴趣（多推）');
     assert.equal(page.values.get(key).label, 'Ｔａｇ A');
     assert.equal(buttons[0].attributes.get('aria-pressed'), 'true');
     assert.equal(page.values.has(page.key('tag.tag b')), false);
@@ -279,7 +280,7 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     assert.equal(original[0].getAttribute('href'), '/tags?c1=1');
     page.control('undo').onclick();
     assert.equal(buttons[0].attributes.get('aria-pressed'), 'false');
-    choose(buttons[0], '少推这个标签');
+    choose(buttons[0], '不感兴趣（少推）');
     assert.equal(page.values.get(key).direction, 'less');
     assert.equal(page.values.get(key).code, undefined);
     assert.equal(buttons[0].dataset.tagDirection, 'less');
@@ -287,12 +288,12 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     assert.equal(page.values.has(key), false);
     page.control('undo').onclick();
     assert.equal(page.values.get(key).direction, 'less');
-    choose(buttons[0], '多推这个标签');
+    choose(buttons[0], '感兴趣（多推）');
     assert.equal(buttons[0].dataset.tagDirection, 'more');
     page.control('undo').onclick();
     assert.equal(buttons[0].dataset.tagDirection, 'less');
     const before = page.values.get(key);
-    choose(buttons[0], '少推这个标签');
+    choose(buttons[0], '不感兴趣（少推）');
     assert.equal(page.values.get(key), before, 'a repeated choice must not overwrite undo');
     choose(buttons[0], '取消标签偏好');
     assert.equal(page.values.has(key), false);
@@ -346,6 +347,7 @@ test('少推只惩罚精确标签，不被探索槽绕开，不是屏蔽也不�
     assert.equal(find(ranked, 'B-1').score, find(baseline, 'B-1').score);
     assert.equal(ranked[1].exploration, true);
     assert.equal(ranked[1].lessTags.length, 0);
+    assert.deepEqual(Array.from(ranked, item => Boolean(item.lessTags.length)), [false, false, true, true]);
     assert.deepEqual([...ranked.map(item => item.code)].sort(), [...works.keys()]);
     const dismissed = model.rank(works, new Map(), [],
         {...data, feedback: [{code: 'A-1', action: 'dismiss'}]}, () => false, () => 0);
@@ -393,7 +395,7 @@ test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览�
     const [ordinary] = page.list.children;
     const action = label => ordinary.querySelector('.laosiji-feedback-actions').children.find(node => node.textContent === label);
     const count = page.requests();
-    const tagButton = ordinary.querySelector('.laosiji-list-tags').children[7];
+    const tagButton = ordinary.querySelector('.laosiji-card-extra-tags').children[2];
     assert.equal(tagButton.textContent, 'Category 8');
     tagButton.click();
     ordinary.querySelector('.laosiji-tag-editor').querySelector('button').click();
@@ -783,10 +785,12 @@ test('大图加载期间留封面，切片后迟到的上一张图不能覆盖�
     assert.equal(slot.dataset.kind, 'cover');
     assert.equal(slot.getAttribute('aria-busy'), 'true');
     const first = images.find(img => img.src === 'https://example.invalid/FIRST-1.png');
+    const late = first.onload;
     get('next').click();
     await flush();
     const next = images.find(img => img.src === 'https://example.invalid/NEXT-2.png');
-    first.onload();
+    assert.equal(first.src, undefined);
+    late();
     assert.equal(slot.dataset.kind, 'cover');
     assert.equal(slot.getAttribute('aria-busy'), 'true');
     next.onload();
@@ -894,7 +898,7 @@ test('长按方向键不会连跳；新的一次按键仍能翻一部', () => {
     assert.match(get('title').textContent, /^C-3/);
 });
 
-test('驾驶舱滚动缓存当前加后九部实际大图，前进只补一部', async () => {
+test('驾驶舱滚动缓存当前加后七部大图，前进只补一部；返回走缓存', async () => {
     const lookups=[], bytes=[];
     const codes = Array.from({length:12}, (_,i) => 'ITEM-'+String(i+1).padStart(2,'0'));
     const page = rankingPage(codes, {noPreview:true,
@@ -907,13 +911,17 @@ test('驾驶舱滚动缓存当前加后九部实际大图，前进只补一部',
     page.list.children[0].querySelector('.laosiji-cockpit-start').click();
     const get = name => page.body.children.at(-1).controls.get(name);
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(lookups,codes.slice(0,10));
-    assert.deepEqual(bytes,codes.slice(0,10));
-    assert.equal(get('warm-count').textContent,'大图已缓存 10 / 10');
+    assert.deepEqual(lookups,codes.slice(0,8));
+    assert.deepEqual(bytes,codes.slice(0,8));
+    assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
     get('next').click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(bytes,codes.slice(0,11));
-    assert.equal(get('warm-count').textContent,'大图已缓存 10 / 10');
+    assert.deepEqual(bytes,codes.slice(0,9));
+    assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
+    get('previous').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(bytes,codes.slice(0,9), 'reverse navigation reuses the retained preview');
+    assert.deepEqual(lookups,codes.slice(0,9));
     get('close').click();
 });
 

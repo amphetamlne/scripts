@@ -6,18 +6,23 @@ const laosijiRecommendations = (() => {
     const javdb = /^(?:www\.)?javdb\d*\.com$/i.test(location.hostname);
     const config = () => GM_getValue(settingsKey, { enabled: false, epoch: 'initial' });
     const browseDefaults = {
-        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, libraryTaste: true, continuous: true,
+        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, coverHoverWarm: true, coverClickWarm: true, previewWindow: 8, libraryTaste: true, continuous: true,
     };
     function browseOptions() {
         const stored = config().browse || {};
-        return Object.fromEntries(Object.entries(browseDefaults).map(([key, fallback]) =>
-            [key, typeof fallback === 'boolean'
-                ? (typeof stored[key] === 'boolean' ? stored[key] : fallback)
-                : ['preview','card'].includes(stored[key]) ? stored[key] : fallback]));
+        const options = Object.fromEntries(Object.entries(browseDefaults).map(([key, fallback]) => {
+            if (key === 'previewWindow') return [key, [4,6,8].includes(stored[key]) ? stored[key] : fallback];
+            if (typeof fallback !== 'boolean') return [key, ['preview','card'].includes(stored[key]) ? stored[key] : fallback];
+            // Respect an old explicit opt-out until each new option is set.
+            const legacyDisabled = ['coverHoverWarm','coverClickWarm'].includes(key) && stored.preheat === false;
+            return [key, typeof stored[key] === 'boolean' ? stored[key] : !legacyDisabled && fallback];
+        }));
+        return options;
     }
     function setBrowseOption(key, value) {
         if (!Object.hasOwn(browseDefaults, key)) return false;
-        if (typeof browseDefaults[key] === 'boolean' ? typeof value !== 'boolean' : !['preview','card'].includes(value)) return false;
+        if (key === 'previewWindow' ? ![4,6,8].includes(value)
+            : typeof browseDefaults[key] === 'boolean' ? typeof value !== 'boolean' : !['preview','card'].includes(value)) return false;
         GM_setValue(settingsKey, { ...config(), browse: { ...browseOptions(), [key]: value } });
         return true;
     }
@@ -373,10 +378,13 @@ const laosijiRecommendations = (() => {
             ranked.splice(ranked.indexOf(work), 1);
         };
         while (result.length < limit && ranked.length) {
-            const varied = ranked.filter(actorDiversity);
+            const clean = ranked.filter(work => !work.lessTags.length);
+            // A specific category decision takes priority over actor diversity or exploration.
+            const poolByTaste = clean.length ? clean : ranked;
+            const varied = poolByTaste.filter(actorDiversity);
             if (exploreSlots.has(result.length)) {
                 const distinct = work => work.topics.some(topic => !usedTopics.has(topic));
-                const eligible = varied.length ? varied : ranked;
+                const eligible = varied.length ? varied : poolByTaste;
                 const unseen = eligible.filter(work => work.unseen);
                 const unrestricted = unseen.filter(work => !work.lessTags.length);
                 const explorationPool = unrestricted.length ? unrestricted : unseen;
@@ -388,7 +396,7 @@ const laosijiRecommendations = (() => {
                     continue;
                 }
             }
-            take(varied[0] || ranked[0]);
+            take(varied[0] || poolByTaste[0]);
         }
         return result;
     }

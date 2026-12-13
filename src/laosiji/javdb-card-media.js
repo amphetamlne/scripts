@@ -209,7 +209,7 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
             const status = document.createElement('span');
             status.setAttribute('role', 'status');
             panel.append(summary, status, document.createElement('div'));
-            if (nested) metadata.append(panel);
+            if (nested) metadata.children[1].append(panel);
             else if (metadata.after) metadata.after(panel);
             else footer.replaceChildren(...[...footer.children].flatMap(node => node === metadata ? [node, panel] : [node]));
         }

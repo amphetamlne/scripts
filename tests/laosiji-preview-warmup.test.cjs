@@ -8,9 +8,9 @@ const artifact = fs.readFileSync(path.join(__dirname, '..', 'laosiji-new.js'), '
 const start = artifact.indexOf('function laosijiPreviewLoader(');
 const end = artifact.indexOf('const laosijiRecommendations =', start);
 assert.ok(start >= 0 && end > start);
-const { laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport } =
+const { laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewIntent } =
     vm.runInNewContext(artifact.slice(start, end) +
-        '({laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport})', { URL, Blob, setTimeout });
+        '({laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewIntent})', { URL, Blob, AbortController, AbortSignal, setTimeout });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('one slot, manual and focused jobs promote the existing queue entry without duplicating it', async () => {
@@ -58,36 +58,39 @@ test('one slot, manual and focused jobs promote the existing queue entry without
     assert.equal(max, 1);
 });
 
-test('viewport schedules only visible cards and does not start queued cards that left view', async () => {
-    let observe, enabled = true;
-    class Observer {
-        constructor(callback) { observe = callback; }
-        observe() {}
-        unobserve() {}
-    }
-    const calls = [];
-    const preheat = laosijiPreviewViewport({
-        viewport: Observer, visiblePage: () => true, enabled: () => enabled,
-        warm: (code, live) => new Promise(resolve => calls.push({code, live, resolve})),
+test('only cover click or deliberate hover schedules a list preview; opening cockpit cancels it', async () => {
+    const agenda = new Map(), calls = [];
+    let id = 0, enabled = true, prunes = 0;
+    const preheat = laosijiPreviewIntent({
+        now: () => 0, visiblePage: () => true, enabled: () => enabled,
+        prune: () => { prunes++; },
+        set: (run, delay) => { agenda.set(++id, {run,delay}); return id; },
+        clear: key => agenda.delete(key),
+        warm: async (code, live, priority) => { calls.push({code,live,priority}); return {}; },
     });
-    const [a, b, c, unseen] = Array.from({length: 4}, () => ({isConnected: true}));
-    const entry = (target, visibility) => ({target, isIntersecting: visibility, intersectionRatio: Number(visibility)});
-    preheat.sync([[a, 'A-1'], [b, 'B-2'], [c, 'C-3'], [unseen, 'D-4']]);
-    await tick();
-    assert.equal(calls.length, 0);
-    observe([entry(a, true), entry(b, true), entry(c, true)]);
-    await tick();
-    assert.deepEqual(calls.map(call => call.code), ['A-1', 'B-2']);
-    observe([entry(a, false), entry(c, false)]);
-    assert.equal(calls[0].live(), false);
-    calls[0].resolve({});
-    await tick();
-    assert.equal(calls.length, 2);
+    const flush = delay => {
+        for (const [key, timer] of agenda) if (timer.delay === delay) { agenda.delete(key);timer.run(); }
+    };
+    assert.equal(calls.length,0);
+    preheat.enter('FAST-1',()=>true);
+    preheat.leave('FAST-1');
+    flush(180);
+    assert.equal(calls.length,0);
+    preheat.enter('HOVER-2',()=>true);
+    flush(180);
+    assert.deepEqual(calls.map(call=>call.code),['HOVER-2']);
+    preheat.click('CLICK-3',()=>true);
+    assert.equal(calls[0].live(),false);
+    assert.equal(calls[1].priority,true);
+    preheat.leave('CLICK-3');
+    assert.equal(calls[1].live(),true);
     enabled = false;
-    observe([entry(unseen, true)]);
-    calls[1].resolve({});
-    await tick();
-    assert.equal(calls.length, 2);
+    preheat.suspend();
+    assert.equal(calls[1].live(),false);
+    preheat.enter('OFF-4',()=>true);
+    flush(180);
+    assert.equal(calls.length,2);
+    assert.ok(prunes >= 3);
 });
 
 test('automatic source fetches are allowlisted, anonymous, bounded and stop on limits', async () => {
@@ -283,4 +286,72 @@ test('503 without Retry-After slows the shared lane but does not embargo a focus
     time += 20000;
     await background.forSource()(base+'resume');
     assert.equal(calls.length,3);
+});
+
+test('ordinary redirect does not create an access-limit cooldown or get followed', async () => {
+    const calls = [];
+    let stopped = 0;
+    const guards = laosijiPreviewBackground(async (url, options) => {
+        calls.push({url, options});
+        return {status:302, finalUrl:url, responseHeaders:'Location: https://projectjav.com/alternative'};
+    }, {now:()=>1000,wait:async()=>{},loadStop:()=>0,loadPace:()=>0,saveStop:until=>{stopped=until;}});
+    const guard = guards(()=>true,()=>1);
+    await assert.rejects(guard.forSource()('https://projectjav.com/fixture'), /temporarily unavailable/);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].options.redirect,'error');
+    assert.equal(guard.retryAt(),0);
+    assert.equal(stopped,0);
+    assert.equal(guard.softPause(),true);
+});
+
+test('entering cockpit gives the single slot to the current work; stale homepage work is aborted, not marked limited', async () => {
+    let home = true, active = 0, peak = 0;
+    const calls = [], controls = new Map(), cache = new Map(), stops = [];
+    const request = url => {
+        const code = url.split('/').at(-1);
+        calls.push(code);
+        peak = Math.max(peak, ++active);
+        let complete;
+        const promise = new Promise(resolve => { complete = value => { active--; resolve(value); }; });
+        promise.abort = () => complete({status:0,error:{kind:'abort'}});
+        controls.set(code, () => complete({status:200,ok:true,finalUrl:url,responseText:'fixture'}));
+        return promise;
+    };
+    const makeBackground = laosijiPreviewBackground(request, {
+        wait:async()=>{},loadStop:()=>0,loadPace:()=>0,saveStop:until=>stops.push(until),
+    });
+    const get = laosijiPreviewLoader({
+        read:async key=>cache.get(key),write:async(key,value)=>cache.set(key,value),
+        sessionRead:()=>'',sessionWrite(){},sources:()=>['projectjav'],wait:async()=>{},makeBackground,
+        load:async (_source,code,transport)=>{
+            try { await transport('https://projectjav.com/'+code); return 'https://projectjav.com/'+code+'.png'; }
+            catch { return ''; }
+        },
+    });
+    const a = get('HOME-1',()=>home), b = get('HOME-2',()=>home);
+    await tick();
+    assert.deepEqual(calls,['HOME-1']);
+    home = false;
+    const next = get('CURRENT-3',()=>!home,true);
+    get.prune();
+    assert.equal((await a).blocked,false);
+    await b;
+    await tick();
+    assert.deepEqual(calls,['HOME-1','CURRENT-3']);
+    assert.equal(peak,1);
+    assert.deepEqual(stops,[]);
+    assert.equal(cache.size,0);
+    controls.get('CURRENT-3')();
+    assert.match((await next).url,/CURRENT-3/);
+    await tick();
+    home = true;
+    const same = get('SAME-4',()=>home);
+    await tick();
+    home = false;
+    assert.equal(get('SAME-4',()=>!home,true),same);
+    get.prune();
+    assert.equal(active,1);
+    controls.get('SAME-4')();
+    assert.match((await same).url,/SAME-4/);
+    assert.equal(calls.filter(code=>code==='SAME-4').length,1);
 });

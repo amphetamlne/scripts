@@ -54,6 +54,7 @@ function services(seed) {
     ]);
     window.previewFixture = { blocked: true, retryAt: Date.now() + 300000 };
     window.resourceOpenLog = [];
+    window.previewIntents = [];
     const getCode = card => card?.matches('.item') ? card.dataset.code : undefined;
     Object.assign(window, {
         GM_getValue: (key, fallback) => structuredClone(data.get(key) ?? fallback),
@@ -72,7 +73,15 @@ function services(seed) {
             actorInfoEnabled: () => true, panelCode: panel => panel.querySelector('.first-block .value')?.textContent,
             list: (doc = document) => doc.querySelector('.movie-list'), getCode, readScore: () => ({}),
             detailCode: () => 'TEST-01', applyCardLayout() {}, hideCoverPreview() {}, cachedPreview: () => '',
-            warmPreview: async () => window.previewFixture,
+            warmPreview: async (code, live) => { window.previewIntents.push(code); return window.previewFixture; },
+            attachCardTools(card) {
+                const slot = card.querySelector('.javdb-card-tools');
+                if (!slot) return;
+                const bar = document.createElement('span'); bar.className = 'jav-card-quick-actions';
+                const button = document.createElement('button'); button.textContent = 'Fixture Quick Action';
+                button.onclick = () => { window.quickActionCode = getCode(card); };
+                bar.append(button); slot.append(bar);
+            },
             shortcutGroups: code => [{label:'站点',items:[
                 {label:'Fixture A',url:'https://launcher.invalid/search?q='+code},
                 {label:'Fixture B',url:'https://launcher.invalid/info/'+code},
@@ -145,16 +154,16 @@ async function run(browser) {
     const seedState = () => page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
     const hydrate = async (seed, bufferEnabled = false) => {
         await page.evaluate(services, seed);
-        if (bufferEnabled) await page.evaluate(() => {
+        if (bufferEnabled) await page.evaluate(mode => {
             window.fixtureBufferedBytes = [];
             deps.preloadPreview = async (url, live) => {
-                if (!live()) return {};
+                if (!live() || mode === 'native-fallback') return {};
                 window.fixtureBufferedBytes.push(url);
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
             };
             deps.warmPreview = async code => ({url:'https://fixture.invalid/buffer/' + code + '.png'});
-        });
+        }, bufferEnabled);
         await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps); window.fixtureWorkbench = () => laosijiOpenBrowseWorkbench();');
     };
     const visit = async (url, bufferEnabled = false) => {
@@ -171,6 +180,8 @@ async function run(browser) {
     const frame = page.frameLocator('.jav-dialog-open-frame');
     const popupTag = label => frame.locator('.laosiji-detail-tag-preferences > button').filter({ hasText: label });
     const choose = async (surface, chip, action) => {
+        const extra = await chip.evaluate(node => !!node.closest('.laosiji-card-extra-tags'));
+        if (extra && !await chip.isVisible()) await surface.locator('.laosiji-card-metadata > summary').click();
         await chip.click();
         const editor = surface.locator('.laosiji-tag-editor');
         await editor.getByRole('button', {name: action, exact: true}).click();
@@ -209,6 +220,10 @@ async function run(browser) {
     };
     await checkBounds(ordinary);
     await checkBounds(rec);
+    await rec.getByRole('button', {name:'Fixture Quick Action'}).click();
+    assert.equal(await page.evaluate(() => window.quickActionCode), 'TEST-01');
+    assert.equal(await page.locator('.jav-dialog-open-frame').count(),0);
+    for (const target of [rec,ordinary]) assert.equal(await target.locator('.jav-card-quick-actions').count(),1);
     await page.setViewportSize({ width: 1912, height: 914 });
     await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '5'));
     await checkActionBar(ordinary, true);
@@ -232,12 +247,14 @@ async function run(browser) {
     for (const item of [ordinary, rec]) {
         assert.equal(await item.locator('.laosiji-list-tags button').count(), 8);
         const details = item.locator('.laosiji-card-metadata > summary');
-        assert.equal(await details.textContent(), '资料 +5');
+        assert.equal(await details.textContent(), '资料 +3');
         assert.equal(await tag(item, 'Azure').isVisible(), true);
         assert.equal(await tag(item, 'Slate').isVisible(), false);
         assert.equal(await item.locator('.laosiji-card-stills > summary').isVisible(), false);
+        const footprint = await item.boundingBox();
         await details.focus();
         await page.keyboard.press('Enter');
+        assert.equal((await item.boundingBox()).height, footprint.height, 'details must not stretch any card in the grid row');
         assert.equal(await tag(item, 'Slate').isVisible(), true);
         assert.equal(await item.locator('.laosiji-card-stills > summary').isVisible(), true);
         assert.deepEqual(await item.locator('.laosiji-feedback-actions button').allTextContents(),
@@ -246,11 +263,11 @@ async function run(browser) {
     }
     await ordinary.getByRole('button',{name:'预览 4 星'}).click();
     await page.waitForFunction(() => document.querySelector('.laosiji-rec-card[data-code="TEST-01"] [aria-label="预览 4 星"]')?.getAttribute('aria-pressed') === 'true');
-    await choose(ordinary, tag(ordinary, 'Slate'), '多推这个标签');
+    await choose(ordinary, tag(ordinary, 'Slate'), '感兴趣（多推）');
     await pressed(tag(rec, 'Slate'), true);
-    await choose(rec, tag(rec, 'Slate'), '少推这个标签');
+    await choose(rec, tag(rec, 'Slate'), '不感兴趣（少推）');
     assert.equal(await tag(ordinary, 'Slate').getAttribute('data-tag-direction'), 'less');
-    assert.equal(await page.locator('[data-rec="tag-preferences"]').getByRole('button', {name: '取消少推：Slate'}).count(), 1);
+    assert.equal(await page.locator('[data-rec="tag-preferences"]').locator('button[aria-label="取消少推：Slate"]').count(), 1);
     await page.locator('[data-rec="undo"]').click();
     await pressed(tag(ordinary, 'Slate'), true);
     await choose(rec, tag(rec, 'Slate'), '取消标签偏好');
@@ -274,12 +291,12 @@ async function run(browser) {
     assert.deepEqual(requests, [origin + '/']);
     const batch = () => page.locator('.laosiji-rec-card').evaluateAll(cards => cards.map(card => card.dataset.code));
     const initial = await batch();
-    await choose(ordinary, tag(ordinary, 'Azure'), '多推这个标签');
+    await choose(ordinary, tag(ordinary, 'Azure'), '感兴趣（多推）');
     await pressed(tag(ordinary, 'Azure'), true);
     await pressed(tag(rec, 'Azure'), true);
     await choose(rec, tag(rec, 'Azure'), '取消标签偏好');
     await pressed(tag(ordinary, 'Azure'), false);
-    await choose(rec, tag(rec, 'Azure'), '多推这个标签');
+    await choose(rec, tag(rec, 'Azure'), '感兴趣（多推）');
     assert.deepEqual(await batch(), initial);
     await save(ordinary).click();
     assert.equal(await save(rec).textContent(), '已加入待看');
@@ -290,7 +307,7 @@ async function run(browser) {
     assert.equal(await popupSave.textContent(), '已加入待看');
     await pressed(frame.getByRole('button',{name:'预览 4 星'}),true);
     await popupSave.click();
-    await choose(frame, popupTag('Gold'), '多推这个标签');
+    await choose(frame, popupTag('Gold'), '感兴趣（多推）');
     await pressed(popupTag('Gold'), true);
     await page.locator('.jav-dialog-open-close').click();
     assert.equal(await save(ordinary).textContent(), '加入待看');
@@ -299,7 +316,7 @@ async function run(browser) {
     await save(rec).click();
     await open(ordinary);
     await pressed(popupTag('Gold'), true);
-    await choose(frame, popupTag('Azure'), '少推这个标签');
+    await choose(frame, popupTag('Azure'), '不感兴趣（少推）');
     assert.equal(await popupTag('Azure').getAttribute('data-tag-direction'), 'less');
     assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
     await frame.getByText('Next', { exact: true }).click();
@@ -388,6 +405,19 @@ async function run(browser) {
     const toggleTags = tagPanel.locator(':scope > summary');
     assert.equal(await tagPanel.getAttribute('open'), null);
     assert.equal(await cockpit.locator('[data-cockpit="card-meta"] button.laosiji-list-tag').count(), 0);
+    const inlineTags = cockpit.locator('[data-cockpit="quick-tags"] > button');
+    assert.ok((await inlineTags.count()) >= 2);
+    const neutral = cockpit.locator('[data-cockpit="quick-tags"] > button[data-tag-direction="neutral"]').first();
+    assert.equal(await neutral.isVisible(), true);
+    const initialRequestCount = requests.length;
+    const targetLabel = await neutral.textContent();
+    await neutral.press('-');
+    const changed = inlineTags.filter({ hasText:targetLabel });
+    assert.equal(await changed.getAttribute('data-tag-direction'), 'less');
+    assert.equal(await changed.isVisible(), true);
+    await changed.press('0');
+    assert.equal(requests.length, initialRequestCount);
+    await cockpit.locator('[data-cockpit="picture"]').focus();
     const mediaBefore = await cockpit.locator('[data-cockpit="media"]').boundingBox();
     await page.keyboard.press('t');
     const footerChip = tagPanel.locator('[data-cockpit="tags"] > button').first();
@@ -424,14 +454,14 @@ async function run(browser) {
     assert.equal(await cockpit.locator('iframe').count(), 0);
     await pressed(mode('card'), true);
     await toggleTags.click();
-    const cockpitChip = tag(cockpit, "Gold");
+    const cockpitChip = tag(tagPanel, "Gold");
     const cockpitLabel = await cockpitChip.textContent();
     const cockpitRequests = requests.length;
     await cockpitChip.click();
     await page.keyboard.press('Escape');
     assert.equal(await cockpit.isVisible(), true);
     assert.equal(await cockpitChip.getAttribute('aria-expanded'), 'false');
-    await choose(cockpit, cockpitChip, '少推这个标签');
+    await choose(cockpit, cockpitChip, '不感兴趣（少推）');
     assert.equal(await cockpitChip.getAttribute('data-tag-direction'), 'less');
     assert.equal(await cockpit.locator('[data-cockpit="title"]').textContent(), current);
     const source = current.includes('TEST-01') ? ordinary : page.locator('.movie-list > .item[data-code="TEST-02"]');
@@ -650,6 +680,15 @@ async function run(browser) {
     assert.equal(await page.locator('[data-rec="native-cockpit"]').isVisible(), false);
     await nativeEntry.check();
     await preferences.getByLabel('驾驶舱默认画面').selectOption('card');
+    const warmCockpit = preferences.getByRole('checkbox',{name:'驾驶舱：预热后续大图'});
+    const warmWindow = preferences.getByLabel('驾驶舱：预热窗口（含当前）');
+    assert.equal(await warmWindow.inputValue(),'8');
+    await warmWindow.selectOption('6');
+    await warmCockpit.uncheck();
+    assert.equal(await warmWindow.isDisabled(),true);
+    assert.equal(await preferences.getByRole('checkbox',{name:'列表：点击封面时预热'}).isChecked(),true);
+    await warmCockpit.check();
+    await warmWindow.selectOption('8');
     await preferences.getByRole('button',{name:'管理收藏与黑名单'}).click();
     assert.deepEqual(await page.evaluate(() => resourceOpenLog), ['works']);
     await page.evaluate(() => fixtureWorkbench());
@@ -697,6 +736,7 @@ async function run(browser) {
         GM_setValue(key + 'feedback.TEST-032', {code:'TEST-032', action:'more', updatedAt:Date.now()});
     });
     const requestStart = requests.indexOf(stream);
+    const pendingPage = page.waitForRequest(stream2);
     await page.locator('[data-rec="cockpit"]').click();
     const progress = cockpit.locator('[data-cockpit="progress"]');
     const titleNode = cockpit.locator('[data-cockpit="title"]');
@@ -712,6 +752,7 @@ async function run(browser) {
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     const stableTitle = await titleNode.textContent();
+    await pendingPage;
     assert.equal(requests.filter(u => u === stream2).length, 1);
     assert.equal(await page.locator('.movie-list > .item').count(), 10);
     releasePage();
@@ -750,6 +791,33 @@ async function run(browser) {
     assert.equal(await page.evaluate(() => GM_getValue('laosijiRecommendations.data.v1.test.work.TEST-071', null)), null);
     assert.equal(await page.url(), closing);
     assert.equal(requests.filter(u => u === closing2).length, 1);
+    const fallbackPage = origin + '/search?q=preview-fallback&type=1';
+    documents.set(fallbackPage, chartCards(3));
+    const beforeFallback = requests.length;
+    await visit(fallbackPage, 'native-fallback');
+    await page.locator('[data-rec="cockpit"]').click();
+    await mode('preview').click();
+    await picture.locator('img[src="' + photos[0] + '"]').waitFor();
+    assert.equal(await picture.getAttribute('data-kind'), 'still');
+    assert.deepEqual(requests.slice(beforeFallback), [fallbackPage, third, photos[0]]);
+    await page.keyboard.press('ArrowDown');
+    await picture.locator('img[src="' + photos[1] + '"]').waitFor();
+    assert.equal(await picture.getAttribute('data-kind'), 'still');
+    assert.deepEqual(requests.slice(beforeFallback), [fallbackPage, third, ...photos]);
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0,0);
+    const intentPage = origin + '/search?q=intent&type=1';
+    documents.set(intentPage, '<style>.movie-list .cover{min-height:80px}</style>' + chartCards(1,2,3));
+    await visit(intentPage);
+    const idle = page.locator('.movie-list [data-code="TEST-01"] .cover');
+    const intentional = page.locator('.movie-list [data-code="TEST-02"] .cover');
+    await idle.dispatchEvent('pointerover',{pointerType:'mouse'});
+    await idle.dispatchEvent('pointerout',{pointerType:'mouse'});
+    assert.deepEqual(await page.evaluate(() => previewIntents),[]);
+    await intentional.hover();
+    await page.waitForFunction(() => previewIntents.includes('TEST-02'));
+    assert.deepEqual(await page.evaluate(() => previewIntents),['TEST-02']);
+    await page.mouse.move(0,0);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 
