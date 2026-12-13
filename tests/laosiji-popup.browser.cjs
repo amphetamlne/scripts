@@ -868,7 +868,10 @@ async function run(browser) {
         window.dispatchEvent(new Event('focus'));
     }, origin);
     const beforeFavorites = requests.length;
-    await page.locator('[data-rec="discover-drawer"] summary').click();
+    const discoverySummary = page.locator('[data-rec="discover-drawer"] summary');
+    const favoriteEntry = page.locator('[data-rec="favorite-cockpit"]');
+    assert.equal(await favoriteEntry.evaluate(el => el.hidden), true);
+    await discoverySummary.click();
     const favoriteSource = page.getByRole('button',{name:'驾驶舱看收藏 · 2',exact:true});
     await favoriteSource.waitFor();
     assert.equal(await page.locator('[data-rec="favorite-source-status"]').textContent(), '1 部收藏尚无站内详情链接');
@@ -907,6 +910,15 @@ async function run(browser) {
     assert.equal(await cockpit.locator('[data-cockpit="progress"]').textContent(),'1 / 1');
     await page.keyboard.press('Escape');
     assert.equal(await actorTrigger.evaluate(el=>document.activeElement===el),true);
+    assert.equal(requests.length,beforeFavorites);
+    await discoverySummary.click();
+    await page.locator('[data-rec="favorite-cockpit"][hidden]').waitFor({state:'attached'});
+    await page.evaluate(() => {
+        window.fixtureLibrary.works['COLLECT-1'].favorite = false;
+        window.dispatchEvent(new Event('focus'));
+    });
+    await discoverySummary.click();
+    await page.getByRole('button',{name:'驾驶舱看收藏 · 1',exact:true}).waitFor();
     assert.equal(requests.length,beforeFavorites);
     const indexPage = origin + '/search?q=preview-index&type=1';
     documents.set(indexPage, chartCards(1,2));

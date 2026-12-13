@@ -508,22 +508,29 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         };
     }
 
-    function showLibrarySource(state, works, flags, enabled) {
+    function showLibrarySource(snapshot) {
         const entry = get('favorite-cockpit');
         const notice = get('favorite-source-status');
-        const collection = enabled ? libraryFavorites(state, works, flags) : {order:[],missing:0};
+        if (!home || !get('discover-drawer').open || !model.config().enabled) {
+            entry.hidden = notice.hidden = true;
+            return;
+        }
+        function read(fromRender) {
+            const state = fromRender?.state || library();
+            const works = fromRender?.works || new Map(model.collectData(model.config().epoch).work.map(work => [work.code, work]));
+            return libraryFavorites(state, works, fromRender?.flags || favoritesFrom(state, works));
+        }
+        const collection = read(snapshot);
         entry.hidden = !collection.order.length;
         entry.textContent = '驾驶舱看收藏' + (collection.order.length ? ` · ${collection.order.length}` : '');
         notice.hidden = !collection.missing;
         notice.textContent = collection.missing ? `${collection.missing} 部收藏尚无站内详情链接` : '';
         entry.onclick = () => {
             if (!model.config().enabled) return;
-            const fresh = library();
-            const current = new Map(model.collectData(model.config().epoch).work.map(work => [work.code, work]));
-            const now = libraryFavorites(fresh, current, favoritesFrom(fresh, current));
+            const now = read();
             if (!now.order.length) { render(); return; }
             launchCockpit({order:now.order, current:0, library:true, title:'资源库收藏 · 最近入库在前',
-                restore:() => entry.focus({preventScroll:true})});
+                restore:() => (entry.hidden ? get('discover-drawer').querySelector('summary') : entry)?.focus({preventScroll:true})});
         };
     }
 
@@ -591,7 +598,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 restore:() => (trigger.disabled || panel.hidden ? get('discover-drawer').querySelector('summary') : trigger)?.focus({preventScroll:true})});
         };
     }
-    get('discover-drawer').ontoggle = () => syncActorLibrary();
+    function syncLibrarySources(snapshot) {
+        if (!snapshot && home && get('discover-drawer').open) {
+            const config = model.config();
+            if (config.enabled) {
+                const state = library();
+                const works = new Map(model.collectData(config.epoch).work.map(work => [work.code, work]));
+                snapshot = {state,works,flags:favoritesFrom(state, works)};
+            }
+        }
+        showLibrarySource(snapshot);
+        syncActorLibrary(snapshot);
+    }
+    get('discover-drawer').ontoggle = () => syncLibrarySources();
 
     function actorSources(state, favoriteWorks, current) {
         const actors = Object.values(state.actors || {}).filter(actor => actor.collectionOrder > 0 || actor.isFavorite
@@ -1275,8 +1294,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             coverIntents?.suspend();
             syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
             syncCategoryControls(new Map(), false);
-            showLibrarySource({}, new Map(), new Map(), false);
-            syncActorLibrary();
+            syncLibrarySources();
             clearFeedbackNotice();
             const disabledEntries = ordinary.map(card => [card, readCard(card, location.href)]);
             syncLoadedResults(disabledEntries, new Set(), false);
@@ -1318,8 +1336,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         data.feedback = data.feedback.filter(item => item.action !== 'save');
         const works = new Map(data.work.map(work => [work.code, work]));
         const flags = favoritesFrom(state, works);
-        showLibrarySource(state, works, flags, home);
-        if (get('discover-drawer').open) syncActorLibrary({state,works,flags});
+        if (home && get('discover-drawer').open) syncLibrarySources({state,works,flags});
         const pendingSaved = model.pendingSaved(data);
         const savedCodes = new Set(pendingSaved.map(item => item.code));
         get('saved').textContent = '待看' + (savedCodes.size ? ' (' + savedCodes.size + ')' : '');
