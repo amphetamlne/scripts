@@ -105,14 +105,12 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
         const details = document.createElement('details');
         details.className = 'laosiji-card-metadata';
         const summary = document.createElement('summary');
-        const rest = document.createElement('span');
-        rest.className = 'laosiji-list-tags';
         const cast = document.createElement('div');
         cast.className = 'laosiji-cast';
         const load = document.createElement('button');
         load.className = 'laosiji-load-metadata';
         load.type = 'button';
-        details.append(summary, rest, cast, load);
+        details.append(summary, cast, load);
         footer.append(tags, details);
         // Do not cancel default actions on summary or the native actor links.
         footer.addEventListener('click', event => event.stopPropagation());
@@ -122,7 +120,7 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
     function syncFooter(footer, work, state, preferences, enabled) {
         resetIfNeeded();
         const [tags, details] = footer.children;
-        const [summary, rest, cast, load] = details.children;
+        const [summary, cast, load] = details.children;
         if (footer.dataset.work !== work.code) {
             details.open = false;
             footer.dataset.work = work.code;
@@ -137,16 +135,13 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
             footer._labels = [...known.filter(preferred), ...known.filter(label => !preferred(label))];
         }
         const labels = footer._labels;
-        syncTags(tags, labels.slice(0, 3), preferences, enabled);
-        rest.hidden = labels.length <= 3;
-        if (!rest.hidden) syncTags(rest, labels.slice(3), preferences, enabled);
-        else if (rest.dataset.signature) { rest.replaceChildren(); delete rest.dataset.signature; }
+        syncTags(tags, labels, preferences, enabled);
 
         const actors = actorsFor(work, state, enabled);
         const actorSignature = JSON.stringify([labels.length, actors]);
         if (cast.dataset.signature !== actorSignature) {
             const names = actors.slice(0, 2).map(actor => actor.name).join('、');
-            summary.textContent = '类别与演员' + (labels.length > 3 ? ' +' + (labels.length - 3) : '')
+            summary.textContent = '类别与演员'
                 + (names ? ' · ' + names + (actors.length > 2 ? ' 等' : '') : '');
             const rows = actors.map(({ id, name, facts }) => {
                 const row = document.createElement('div');
@@ -172,7 +167,7 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
             load.disabled = false;
             load.textContent = '读取本片类别与演员';
         }
-        load.hidden = !enabled || !work.url || !!(actors.length && labels.length);
+        load.hidden = !enabled || !work.url || !!(actors.length && work.tagsAuthoritative);
         load.onclick = async event => {
             event.preventDefault();
             event.stopPropagation();

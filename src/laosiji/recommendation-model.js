@@ -99,7 +99,10 @@ const laosijiRecommendations = (() => {
             actorLabels: { ...previous?.actorLabels, ...work.actorLabels },
             lists: { ...previous?.lists, ...work.lists },
             charts: { ...previous?.charts, ...work.charts },
-            tags: categoryNames([...(previous?.tags || []), ...(work.tags || [])]).slice(0, 24),
+            tags: work.tagsAuthoritative ? categoryNames(work.tags || [])
+                : previous?.tagsAuthoritative ? categoryNames(previous.tags || [])
+                    : categoryNames([...(previous?.tags || []), ...(work.tags || [])]).slice(0, 24),
+            tagsAuthoritative: Boolean(work.tagsAuthoritative || previous?.tagsAuthoritative),
             series: work.series || previous?.series || '',
             maker: work.maker || previous?.maker || '',
             genreUrl: work.genreUrl || previous?.genreUrl || '',

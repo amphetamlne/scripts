@@ -1,7 +1,8 @@
 // One page-local queue for explicit card actions. Never enqueue from render or toggle events.
-function laosijiCardMedia({ model, readDetail, onWork }) {
+function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
     const records = new Map();
-    const thumbnails = new Map();
+    const stills = new Map();
+    const imageLimit = 4 * 1024 * 1024;
     const pending = new Map();
     const cancelled = '已取消';
     let tail = Promise.resolve();
@@ -26,6 +27,18 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
         } catch { return ''; }
     }
 
+    function originalUrl(value, base) {
+        if (!value) return '';
+        try {
+            const url = new URL(value, base);
+            if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.port
+                || !/\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname)) return '';
+            if (url.origin !== location.origin && !(url.protocol === 'https:' && /^c\d+\.jdbstatic\.com$/.test(url.hostname))) return '';
+            url.hash = '';
+            return url.href;
+        } catch { return ''; }
+    }
+
     function active(owner, started) {
         const state = model.config();
         return state.enabled && state.epoch === started && owner.open && owner.isConnected
@@ -36,7 +49,7 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
         const next = model.config().epoch;
         if (epoch !== next) {
             records.clear();
-            thumbnails.clear();
+            stills.clear();
             epoch = next;
         }
         for (const task of pending.values()) {
@@ -55,9 +68,11 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
         cleanup();
         const images = new Set();
         for (const img of doc.querySelectorAll('.tile-images.preview-images img, #sample-waterfall img')) {
-            const src = localUrl(img.getAttribute('data-src') || img.getAttribute('src'), work.url);
+            const link = img.closest('a[href]');
+            const declared = [img.getAttribute('data-full'), img.getAttribute('data-large'), link?.getAttribute('href')];
+            const src = declared.map(value => originalUrl(value, work.url)).find(Boolean);
             if (src) images.add(src);
-            if (images.size === 2) break;
+            if (images.size === 16) break;
         }
         return cache(records, work.code, { images: [...images], work }, 120);
     }
@@ -68,7 +83,9 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
     }
 
     async function request(url, signal, image) {
-        const response = await fetch(url, { credentials: 'same-origin', mode: 'same-origin', redirect: 'error', signal });
+        const cdn = image && new URL(url).origin !== location.origin;
+        const response = cdn && readCdn ? await readCdn(url, signal, imageLimit)
+            : await fetch(url, { credentials: cdn ? 'omit' : 'same-origin', mode: cdn ? 'cors' : 'same-origin', redirect: 'error', signal });
         const retry = response.headers.get('Retry-After');
         if (retry != null || [401, 403, 429].includes(response.status)) {
             const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
@@ -78,7 +95,7 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
         const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
         if (image ? !/^image\/(jpeg|png|webp|avif)$/.test(type) : type !== 'text/html') stop('内容格式不支持');
         // Bound the actual decoded response as well as the advertised size.
-        const limit = image ? 256 * 1024 : 2 * 1024 * 1024;
+        const limit = image ? imageLimit : 2 * 1024 * 1024;
         if (Number(response.headers.get('Content-Length')) > limit) stop('内容过大，已停止读取');
         const reader = response.body.getReader();
         const chunks = [];
@@ -165,8 +182,8 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
         } catch (error) { return error.message; }
     }
 
-    function thumbnail(url, owner, started) {
-        if (thumbnails.has(url)) return thumbnails.get(url);
+    function stillImage(url, owner, started) {
+        if (stills.has(url)) return stills.get(url);
         return enqueue('image:' + url, owner, started, async (signal, check) => {
             const blob = await request(url, signal, true);
             check();
@@ -177,7 +194,7 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
                 reader.readAsDataURL(blob);
             });
             check();
-            return cache(thumbnails, url, data, 24);
+            return cache(stills, url, data, 4);
         });
     }
 
@@ -188,7 +205,7 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
             panel = document.createElement('details');
             panel.className = 'laosiji-card-stills';
             const summary = document.createElement('summary');
-            summary.textContent = '剧照';
+            summary.textContent = '剧照大图';
             const status = document.createElement('span');
             status.setAttribute('role', 'status');
             panel.append(summary, status, document.createElement('div'));
@@ -221,17 +238,50 @@ function laosijiCardMedia({ model, readDetail, onWork }) {
             try {
                 const { images } = await detailFor(work, started, panel);
                 if (!live()) return;
-                status.textContent = images.length ? '' : '暂无可用的同站缩略图';
-                for (const url of images) {
-                    if (!live()) break;
-                    const data = await thumbnail(url, panel, started);
-                    if (!live()) break;
-                    const image = document.createElement('img');
-                    image.alt = '剧照缩略图';
-                    image.src = data;
-                    image.onerror = () => { if (live()) status.textContent = '缩略图无法显示'; };
-                    grid.append(image);
+                if (!images.length) {
+                    status.textContent = '没有找到原站提供的剧照大图';
+                    return;
                 }
+                const image = document.createElement('img');
+                image.alt = '原站剧照大图';
+                const tools = document.createElement('div');
+                tools.className = 'laosiji-still-tools';
+                const previous = document.createElement('button'), next = document.createElement('button');
+                previous.type = next.type = 'button';
+                previous.textContent = '上一张';
+                next.textContent = '下一张';
+                tools.append(previous, next);
+                image.hidden = true;
+                grid.append(image, tools);
+                let index = 0, busy = false;
+                const updateControls = () => {
+                    previous.disabled = busy || index === 0;
+                    next.disabled = busy || index === images.length - 1;
+                    tools.hidden = images.length < 2;
+                };
+                const show = async target => {
+                    if (!live() || busy || target < 0 || target >= images.length) return;
+                    busy = true;
+                    updateControls();
+                    status.textContent = '正在读取大图…';
+                    try {
+                        const data = await stillImage(images[target], panel, started);
+                        if (!live()) return;
+                        index = target;
+                        image.onerror = () => { if (live()) status.textContent = '剧照大图无法显示'; };
+                        image.src = data;
+                        image.hidden = false;
+                        status.textContent = '第 ' + (index + 1) + ' / ' + images.length + ' 张';
+                    } catch (error) {
+                        if (live()) status.textContent = error.message;
+                    } finally {
+                        busy = false;
+                        if (live()) updateControls();
+                    }
+                };
+                previous.onclick = event => { event.preventDefault(); event.stopPropagation(); return show(index - 1); };
+                next.onclick = event => { event.preventDefault(); event.stopPropagation(); return show(index + 1); };
+                await show(0);
             } catch (error) {
                 if (live()) status.textContent = error.message;
             }

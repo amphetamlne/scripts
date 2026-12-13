@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.24
+// @version      3.5.25
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -406,47 +406,149 @@ function laosijiWebTheater(site) {
 
 laosijiWebTheater(laosijiPlaybackSite(location));
 
-function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load }) {
-    const inFlight = new Map();
-    let queue = Promise.resolve();
-    let lastStart = 0;
-    const ttl = 12 * 3600000;
-    async function resolve(code) {
-        const quick = sessionRead(code);
-        if (quick) return { url: quick, source: null };
-        const key = `thumb_preview_v1_${code}`;
-        const saved = await read(key);
-        if (saved?.value && saved.cachedAt > Date.now() - (saved.value.url ? ttl : 20 * 60000)) return saved.value;
-        await new Promise(done => setTimeout(done, Math.max(0, 850 - (Date.now() - lastStart))));
-        lastStart = Date.now();
+// Manual preview and viewport warmup share cache, in-flight dedupe and slots.
+function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load, makeBackground, wait = delay => new Promise(done => setTimeout(done, delay)) }) {
+    const inFlight = new Map(), jobs = [];
+    let active = 0, nextStart = 0;
+    const missing = () => ({ url: '', source: null });
+    const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
+    async function resolve(code, job) {
+        if (!job.live()) return missing();
+        const slot = Math.max(nextStart, Date.now());
+        nextStart = slot + 850;
+        await wait(Math.max(0, slot - Date.now()));
+        if (!job.live()) return missing();
+        const background = !job.manual;
+        const guard = background ? makeBackground?.(job.live) : null;
+        if (background && !guard) return missing();
         for (const source of sources()) {
-            const url = await load(source, code);
-            if (url) {
+            if (!job.live() || guard?.stopped()) break;
+            const url = await load(source, code, guard?.forSource());
+            if (url && job.live() && !guard?.stopped()) {
                 const result = { url, source };
                 sessionWrite(code, url);
-                await write(key, result);
+                await write(`thumb_preview_v1_${code}`, result);
                 return result;
             }
         }
-        const missing = { url: '', source: null };
-        await write(key, missing);
-        return missing;
+        if (!background && job.live()) await write(`thumb_preview_v1_${code}`, missing());
+        return { ...missing(), blocked: Boolean(guard?.blocked()) };
     }
-    return code => {
+    function pump() {
+        while (active < 2 && jobs.length) {
+            const index = jobs.findIndex(job => job.manual);
+            const [job] = jobs.splice(Math.max(0, index), 1);
+            active++;
+            resolve(job.code, job).then(job.finish, job.fail).finally(() => { active--; pump(); });
+        }
+    }
+    return (code, visible) => {
         const id = String(code || '').trim().toUpperCase();
-        if (!id) return Promise.resolve({ url: '', source: null });
+        if (!id) return Promise.resolve(missing());
         const quick = sessionRead(id);
         if (quick) return Promise.resolve({ url: quick, source: null });
-        if (inFlight.has(id)) return inFlight.get(id);
-        const cached = read(`thumb_preview_v1_${id}`).then(saved =>
-            saved?.value && saved.cachedAt > Date.now() - (saved.value.url ? ttl : 20 * 60000) ? saved.value : null);
-        const task = cached.then(result => {
-            if (result) return result;
-            const request = queue.then(() => resolve(id));
-            queue = request.catch(() => null);
-            return request;
+        const existing = inFlight.get(id);
+        if (existing) {
+            if (!visible) existing.manual = true;
+            else existing.checks.push(visible);
+            return existing.task;
+        }
+        const job = { code: id, manual: !visible, checks: visible ? [visible] : [] };
+        job.live = () => job.manual || job.checks.some(check => check());
+        job.task = Promise.resolve().then(async () => {
+            const item = await read(`thumb_preview_v1_${id}`);
+            if (valid(item)) return item.value;
+            if (!job.live()) return missing();
+            return new Promise((finish, fail) => { Object.assign(job, { finish, fail }); jobs.push(job); pump(); });
         }).finally(() => inFlight.delete(id));
-        inFlight.set(id, task);
-        return task;
+        inFlight.set(id, job);
+        return job.task;
+    };
+}
+
+function laosijiPreviewBackground(request, {
+    now = Date.now, wait = delay => new Promise(done => setTimeout(done, delay)),
+    loadStop = () => { try { return sessionStorage.getItem('laosijiPreviewWarmStop'); } catch {} },
+    saveStop = until => { try { sessionStorage.setItem('laosijiPreviewWarmStop', String(until)); } catch {} },
+} = {}) {
+    const hosts = new Set(['javfree.me', 'www.javfree.me', 'javstore.net', 'www.javstore.net', 'projectjav.com', 'www.projectjav.com']);
+    let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0;
+    const blocked = () => now() < stoppedUntil;
+    const stop = retry => {
+        const next = /^\d+$/.test(retry || '') ? now() + Number(retry) * 1000 : Date.parse(retry || '');
+        stoppedUntil = Math.max(now() + 300000, next || 0);
+        saveStop(stoppedUntil);
+        throw new Error('Preview warmup stopped');
+    };
+    return live => ({
+        stopped: () => blocked() || !live(),
+        blocked,
+        forSource() {
+            let requests = 0;
+            return async input => {
+                if (blocked() || !live()) throw new Error('Preview no longer visible');
+                const url = new URL(input);
+                if (url.protocol !== 'https:' || !hosts.has(url.hostname) || url.username || url.password || url.port) throw new Error('Unexpected preview URL');
+                if (++requests > 2) throw new Error('Preview source budget reached');
+                const slot = Math.max(nextRequest, now());
+                nextRequest = slot + 850;
+                await wait(Math.max(0, slot - now()));
+                if (blocked() || !live()) throw new Error('Preview no longer visible');
+                const response = await request(url.href, { anonymous: true, redirect: 'error', timeout: 6000 });
+                const headers = String(response?.responseHeaders || '');
+                const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
+                if (!response || !response.status || (response.status >= 300 && response.status < 400)
+                    || [401, 403, 429, 503].includes(response.status) || retry
+                    || response.finalUrl && new URL(response.finalUrl).origin !== url.origin
+                    || /<input[^>]*type=["']?password\b/i.test(response.responseText || '')) stop(retry);
+                if (!response.ok || response.status !== 200 || String(response.responseText || '').length > 2 * 1024 * 1024) {
+                    throw new Error('Preview not available');
+                }
+                return response;
+            };
+        },
+    });
+}
+
+// Observe cards, not the scroll event; don't enqueue the unseen portion of the list.
+function laosijiPreviewViewport({ warm, enabled, viewport = IntersectionObserver, visiblePage = () => !document.hidden }) {
+    const cards = new Map(), visible = new Set(), processing = new Set(), done = new Set();
+    let halted = false;
+    const live = code => enabled() && visiblePage() && [...visible].some(card => card.isConnected && cards.get(card) === code);
+    const eligible = code => /^[A-Z0-9][A-Z0-9_-]{1,47}$/.test(code || '');
+    function pump() {
+        if (halted || !enabled() || !visiblePage()) return;
+        for (const card of visible) {
+            if (processing.size >= 2) return;
+            const code = cards.get(card);
+            if (!eligible(code) || done.has(code) || processing.has(code) || !live(code)) continue;
+            processing.add(code);
+            Promise.resolve().then(() => warm(code, () => live(code))).then(result => {
+                if (result?.blocked) halted = true;
+                if (result?.url || live(code)) done.add(code);
+            }, () => { done.add(code); }).finally(() => { processing.delete(code); pump(); });
+        }
+    }
+    const observer = new viewport(entries => {
+        for (const item of entries) {
+            if (item.isIntersecting && item.intersectionRatio >= 0.4) visible.add(item.target);
+            else visible.delete(item.target);
+        }
+        pump();
+    }, { threshold: 0.4 });
+    return {
+        sync(entries) {
+            const next = new Map(entries.filter(([, code]) => eligible(code)));
+            for (const card of cards.keys()) if (!next.has(card)) {
+                observer.unobserve(card);
+                visible.delete(card);
+                cards.delete(card);
+            }
+            for (const [card, code] of next) {
+                if (!cards.has(card)) observer.observe(card);
+                cards.set(card, code);
+            }
+            pump();
+        },
     };
 }

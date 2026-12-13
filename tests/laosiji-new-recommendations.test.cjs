@@ -74,7 +74,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     const writes = [];
     let requests = 0;
     for (const code of options.cache ?? [...codes, 'OFFPAGE-42']) {
-        values.set(prefix + 'work.' + code, { code, tags: code === '12345' ? [] : ['sample'], updatedAt: Date.now() });
+        values.set(prefix + 'work.' + code, { code, tags: code === '12345' ? [] : ['sample'], cover: options.cover || '', updatedAt: Date.now() });
     }
     const location = new URL(options.detail ? '/v/synthetic' : (options.route || '/rankings?tag=fc2'), 'https://javdb.com');
     let root;
@@ -137,9 +137,11 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         list: () => options.noList ? null : list, getCode: card => card.code, readScore: () => ({}), detailCode: () => 'DETAIL-42',
         applyCardLayout() {}, hideCoverPreview() {},
         cachedPreview: () => options.noPreview ? '' : 'https://example.invalid/preview.png',
+        warmPreview: options.warmPreview,
     };
     const state = {
         location, window, deps, URL, URLSearchParams, crypto, performance,
+        laosijiPreviewViewport: () => ({sync() {}}),
         document: {
             createElement: tag => new Element(tag),
             querySelector(selector) {
@@ -172,7 +174,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     function button(code, label) {
         const card = entries().find(node => node._laosijiRecommendation?.code === code);
         assert.ok(card, code);
-        const btn = card.children.flatMap(node => node.children || []).find(node => node.tag === 'button' && node.textContent === label);
+        const btn = card.querySelector('.laosiji-feedback-actions').children.find(node => node.textContent === label);
         assert.ok(btn, label);
         return btn;
     }
@@ -294,11 +296,11 @@ test('普通卡复用待看，显示原生和缓存标签，动态新增及重�
     const [first, missing] = page.list.children;
     const footer = card => card.querySelector('.laosiji-list-preferences');
     assert.equal(footer(first).firstElementChild.children[0].textContent, 'Favorite');
-    assert.equal(footer(first).firstElementChild.children.length, 3);
+    assert.deepEqual(footer(first).firstElementChild.children.map(node => node.textContent), ['Favorite', 'A', 'B', 'D', 'sample']);
     assert.equal(footer(missing).firstElementChild.children[0].textContent, '标签未加载');
     assert.ok(first.querySelector('.existing-action'));
     assert.ok(!first.querySelector('.detail-link').querySelector('.laosiji-list-preferences'));
-    const preserved = footer(first).lastElementChild;
+    const preserved = footer(first).querySelector('.laosiji-feedback-actions').firstElementChild;
     const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
     preserved.onclick(event);
     assert.equal(event.prevented && event.stopped, true);
@@ -312,11 +314,36 @@ test('普通卡复用待看，显示原生和缓存标签，动态新增及重�
     page.dynamic(dynamic);
     assert.equal(dynamic.querySelectorAll('.laosiji-list-preferences').length, 1);
     assert.equal(footer(dynamic).firstElementChild.children[0].textContent, 'New category');
-    assert.equal(footer(first).lastElementChild, preserved);
+    assert.equal(footer(first).querySelector('.laosiji-feedback-actions').firstElementChild, preserved);
     page.control('enable').onclick();
     assert.equal(preserved.disabled, true);
     preserved.onclick(event);
     assert.equal(page.values.get(page.key('saved.FIRST-1')).saved, true);
+});
+
+test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览卡，撤销后同步', () => {
+    const tags = Array.from({length: 8}, (_, i) => ['Category ' + (i + 1), 'c1=' + (i + 1)]);
+    const page = rankingPage([code, 'OTHER-42'], {native: {[code]: tags}});
+    const [ordinary] = page.list.children;
+    const action = label => ordinary.querySelector('.laosiji-feedback-actions').children.find(node => node.textContent === label);
+    const count = page.requests();
+    const tagButton = ordinary.querySelector('.laosiji-list-tags').children[7];
+    assert.equal(tagButton.textContent, 'Category 8');
+    tagButton.click();
+    assert.equal(tagButton.getAttribute('aria-pressed'), 'true');
+    action('多推类似').click();
+    assert.equal(page.values.get(page.key('feedback.' + code)).action, 'more');
+    assert.ok(page.button(code, '已记录偏好'));
+    action('加入待看').click();
+    assert.ok(page.button(code, '已加入待看'));
+    action('不感兴趣').click();
+    assert.ok(action('已标记不感兴趣'));
+    assert.ok(page.list.children.includes(ordinary));
+    assert.equal(page.entries().some(card => card.dataset.code === code), false);
+    page.control('undo').onclick();
+    assert.ok(action('已记录偏好'));
+    assert.ok(page.button(code, '已记录偏好'));
+    assert.equal(page.requests(), count);
 });
 
 test('只有缓存标签时仍展示，暂停或折叠列表不会额外请求标签', () => {
@@ -373,7 +400,7 @@ test('搜索上下文保留原词，站内搜索按钮聚焦已有输入，不�
 });
 
 test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均保留上下文', () => {
-    const page = rankingPage();
+    const page = rankingPage(undefined, {cover: 'https://example.invalid/cover.png'});
     const before = page.requests();
     page.control('cockpit').click();
     const cockpit = page.body.children[0];
@@ -383,13 +410,22 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(get('boards').hidden, true);
     assert.equal(get('previous').disabled, true);
     assert.equal(get('close').focused, true);
+    assert.equal(get('zoom').hidden, false);
+    get('zoom').click();
+    assert.equal(get('picture').dataset.zoom, '1');
+    assert.equal(page.requests(), before);
     const firstTitle = get('title').textContent;
-    assert.notEqual(get('categories').textContent.trim(), '');
+    assert.equal(get('card-meta').hidden, false);
+    assert.ok(get('card-meta').querySelector('.laosiji-list-tag'));
     assert.notEqual(get('reason').textContent.trim(), '');
     const key = pressed => cockpit.handlers.get('keydown')({
         key: pressed, target: get('next'), preventDefault() {},
     });
+    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
     key('ArrowRight');
+    assert.equal(get('mode-preview').getAttribute('aria-pressed'), 'true');
+    assert.equal(get('title').textContent, firstTitle);
+    get('next').click();
     assert.equal(get('progress').textContent, '2 / 2');
     assert.equal(get('next').disabled, true);
     const lastTitle = get('title').textContent;
@@ -405,6 +441,9 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(get('title').textContent, lastTitle);
     assert.equal(get('progress').textContent, '2 / 2');
     key('ArrowLeft');
+    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
+    assert.equal(get('title').textContent, lastTitle);
+    get('previous').click();
     assert.equal(get('title').textContent, firstTitle);
     assert.equal(page.requests(), before);
 });
@@ -421,10 +460,47 @@ test('驾驶舱空候选显示实况，预览错误不会切换作品或写入�
     page.control('cockpit').click();
     const get = name => page.body.children[0].controls.get(name);
     const title = get('title').textContent;
+    get('mode-preview').click();
     await Promise.resolve();
     page.runTimer();
     await new Promise(resolve => setImmediate(resolve));
     assert.match(get('preview').textContent, /暂无可用剧照|预览暂不可用/);
     assert.equal(get('title').textContent, title);
     assert.equal(page.values.has(page.key('feedback.ONE-1')), false);
+});
+
+
+test('驾驶舱预热当前及后五部，翻到同一作品复用且切回不展示迟到结果', async () => {
+    const calls = [];
+    const page = rankingPage(['ONE-1', 'TWO-2', 'THREE-3', 'FOUR-4', 'FIVE-5', 'SIX-6', 'SEVEN-7'], {noPreview: true, warmPreview(code, live) {
+        return new Promise(resolve => calls.push({code, live, resolve}));
+    }});
+    page.control('cockpit').click();
+    const get = name => page.body.children[0].controls.get(name);
+    const initial = get('title').textContent;
+    assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
+    assert.equal(calls.length, 6);
+    assert.match(initial, new RegExp(calls[0].code));
+    get('mode-preview').click();
+    assert.equal(calls.length, 6);
+    assert.equal(calls[0].live(), true);
+    get('mode-card').click();
+    assert.equal(calls[0].live(), true);
+    calls[0].resolve({url: 'https://example.invalid/sheet.png'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(get('preview').textContent, /往右翻/);
+    assert.equal(get('title').textContent, initial);
+    get('close').click();
+    assert.equal(calls[1].live(), false);
+});
+
+
+test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {
+    const {model} = rankingPage();
+    const tags = Array.from({length: 8}, (_, i) => 'Detail ' + (i + 1));
+    const full = model.mergeWork({tags: ['Inferred']}, {tags, tagsAuthoritative: true});
+    assert.deepEqual([...full.tags], tags);
+    const merged = model.mergeWork(full, {tags: ['Another inference']});
+    assert.deepEqual([...merged.tags], tags);
+    assert.equal(merged.tagsAuthoritative, true);
 });

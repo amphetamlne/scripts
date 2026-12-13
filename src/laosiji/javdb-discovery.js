@@ -1,11 +1,11 @@
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, cachedPreview, hideCoverPreview, openDetail, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
     const home = !detail;
     let popup;
     const media = laosijiCardMedia({
-        model, readDetail,
+        model, readDetail, readCdn: readStillsCdn,
         onWork(work, epoch) {
             if (!model.config().enabled || model.config().epoch !== epoch) return;
             model.rememberWorks([work], epoch);
@@ -29,7 +29,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations .laosiji-rec-card > .javdb-card-link {height:auto!important;flex:1 0 auto}
             #laosiji-recommendations .laosiji-rec-reason {display:block;padding:0 8px;color:inherit;opacity:.72;
                 font-size:12px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-            #laosiji-recommendations .laosiji-rec-footer {flex-wrap:wrap;gap:6px}
+            .laosiji-list-preferences .laosiji-feedback-actions {display:flex;justify-content:flex-end;align-items:center;
+                flex:1 0 100%;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+            .laosiji-feedback-actions .button {background:transparent;color:inherit;border-color:#8887;white-space:normal;height:auto}
+            .laosiji-feedback-actions .button:hover:not(:disabled) {border-color:currentColor;background:#8882}
             #laosiji-recommendations .laosiji-rec-stars {margin-right:5px;letter-spacing:-1px;
                 background:linear-gradient(90deg,#ffb300 var(--laosiji-rec-rating),#888 var(--laosiji-rec-rating));
                 background-clip:text;color:transparent}
@@ -56,7 +59,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-card-metadata summary,.laosiji-card-stills summary {cursor:pointer;font-size:12px!important;font-weight:500!important;line-height:1.6}
             .laosiji-card-stills[open] {flex:1 0 100%}
             .laosiji-card-stills > div {display:flex;gap:4px;flex-wrap:wrap}
-            .laosiji-card-stills img {width:calc(50% - 2px);height:auto;object-fit:contain;pointer-events:none}
+            .laosiji-card-stills img {width:100%;height:auto;object-fit:contain;pointer-events:none}
+            .laosiji-still-tools {display:flex;justify-content:space-between;gap:8px;width:100%}
+            .laosiji-still-tools button {background:transparent;color:inherit;border:1px solid #8886;border-radius:4px}
             .laosiji-cast {margin:4px 0}
             .laosiji-list-tag,.laosiji-load-metadata {font:inherit;max-width:100%;padding:2px 6px;border:1px solid #8886;
                 border-radius:5px;background:transparent;color:inherit;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
@@ -114,6 +119,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             else visibleCards.delete(entry.target);
         }
     }, { threshold: 0.5 });
+    const warmViewport = home && warmPreview ? laosijiPreviewViewport({
+        warm: warmPreview, enabled: () => model.config().enabled && !document.querySelector('#laosiji-recommendation-cockpit:not([hidden])'),
+    }) : null;
     const library = () => resource.getState('javdb');
     const isBlocked = work => Boolean(work && resource.isWorkBlacklisted(work, library()));
 
@@ -222,7 +230,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             actorNames: model.names(Object.values(actorLabels)),
             actorIds: Object.keys(actorLabels),
             actorLabels,
-            tags: model.names(genreLinks.map(anchor => anchor.textContent)),
+            tags: model.categoryNames(genreLinks.map(anchor => anchor.textContent)),
+            tagsAuthoritative: genreLinks.length > 0,
             series: model.clean(panel.querySelector('a[href*="/series/"]')?.textContent),
             maker: model.clean(panel.querySelector('a[href*="/makers/"]')?.textContent),
             ...readQuality(panel),
@@ -364,8 +373,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             reason.textContent = work.reason;
             link.append(reason);
         }
-        const actions = document.createElement('div');
-        actions.className = 'javdb-card-tools laosiji-rec-footer';
         if (work.reasons?.length) {
             const details = document.createElement('details');
             const summary = document.createElement('summary');
@@ -380,37 +387,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             article.append(link, details);
             details.style.cssText = 'padding:0 8px;font-size:12px';
         } else article.append(link);
-        const alreadySaved = work.saved;
-        const choices = view === 'saved'
-            ? [[null, '移出待看'], ['watched', '已看']]
-            : [[alreadySaved ? null : 'save', alreadySaved ? '已加入待看' : '加入待看'], ['more', '多推类似'], ['dismiss', '不感兴趣']];
-        for (const [action, label] of choices) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'button is-small laosiji-rec-action';
-            button.textContent = label;
-            if (action === 'more') {
-                button.setAttribute('aria-pressed', String(work.moreRequested));
-                button.title = '后续推荐会参考此偏好，当前范围内没有更多合适候选时，列表可能不变。';
-                if (work.moreRequested) button.textContent = '已记录偏好';
-                button.onclick = () => {
-                    if (work.moreRequested) return;
-                    if (!model.features(work).length) {
-                        button.textContent = '缺少推荐特征';
-                        button.title = '这张卡片暂时没有可用于匹配的演员、标签、系列、厂商或番号前缀。';
-                        return;
-                    }
-                    if (!writeFeedback(work, action)) {
-                        button.textContent = '偏好未保存';
-                        button.title = '无法保存推荐偏好，可点击重试。';
-                    }
-                };
-            } else {
-                button.onclick = () => writeFeedback(work, action);
-            }
-            actions.append(button);
-        }
-        article.append(cardMetadata.createFooter(), actions);
+        article.append(cardMetadata.createFooter());
         if (model.hasCoverOpening(work.code)) article.append(model.renderCoverRating(work.code));
         if (view === 'recommended') {
             article.dataset.code = work.code;
@@ -542,8 +519,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         button.textContent = !enabled ? '待看已暂停' : saved ? '已加入待看' : '加入待看';
         button.title = !enabled ? '请先启用个性化推荐' : saved ? '移出待看' : '加入推荐区的待看列表';
         button.onclick = event => {
-            event.preventDefault();
-            event.stopPropagation();
+            event?.preventDefault();
+            event?.stopPropagation();
             if (!model.config().enabled) return;
             try {
                 if (!saved) model.rememberWorks([work], model.config().epoch);
@@ -554,12 +531,62 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         };
     }
 
+    function syncFeedbackActions(footer, work, savedCodes, feedback, enabled, savedView = false) {
+        let row = footer.querySelector('.laosiji-feedback-actions');
+        if (!row) {
+            row = document.createElement('div');
+            row.className = 'laosiji-feedback-actions laosiji-rec-footer';
+            row.setAttribute('aria-label', '作品反馈');
+            row.setAttribute('role', 'group');
+            footer.append(row);
+        }
+        if (row.children.length !== (savedView ? 2 : 3)) {
+            row.replaceChildren(...Array.from({ length: savedView ? 2 : 3 }, () => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button is-small laosiji-rec-action';
+                return button;
+            }));
+        }
+        const [save, second, third] = row.children;
+        syncSave(save, work, savedCodes, enabled);
+        if (savedView && enabled) save.textContent = '移出待看';
+        const bind = (button, action, active, label, selected) => {
+            button.disabled = !enabled;
+            button.textContent = active ? selected : label;
+            button.setAttribute('aria-pressed', String(active));
+            button.title = !enabled ? '请先启用个性化推荐' : action === 'more'
+                ? '后续推荐会参考此偏好，不会主动刷新当前卡片。' : '';
+            button.onclick = event => {
+                event?.preventDefault();
+                event?.stopPropagation();
+                const config = model.config();
+                if (!config.enabled || active) return;
+                if (action === 'more' && !model.features(work).length) {
+                    button.textContent = '缺少推荐特征';
+                    return;
+                }
+                try {
+                    if (!savedView) model.rememberWorks([work], config.epoch);
+                    if (writeFeedback(work, action)) return;
+                } catch {}
+                button.textContent = '偏好未保存';
+                button.title = '无法保存推荐偏好，可点击重试。';
+            };
+        };
+        if (savedView) bind(second, 'watched', feedback === 'watched', '已看', '已看');
+        else {
+            bind(second, 'more', feedback === 'more', '多推类似', '已记录偏好');
+            bind(third, 'dismiss', feedback === 'dismiss', '不感兴趣', '已标记不感兴趣');
+        }
+    }
+
     function syncCardInfo(footer, work, state, preferences, enabled) {
         cardMetadata.syncFooter(footer, work, state, preferences, enabled);
         media.bind(footer, work, enabled);
     }
 
-    function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {} }) {
+    function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {}, feedbackByCode = new Map() }) {
         if (popup?.button) syncSave(popup.button, popup.work, savedCodes, enabled);
         cockpit?.syncFeedback();
         for (const [card, work] of listed) {
@@ -570,15 +597,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             }
             if (!footer) {
                 footer = cardMetadata.createFooter();
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'button is-small';
-                footer.append(button);
                 card.append(footer);
             }
             const combined = model.mergeWork(work, works.get(work.code) || {});
             syncCardInfo(footer, combined, state, preferences, enabled);
-            syncSave(footer.lastElementChild, combined, savedCodes, enabled);
+            syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), enabled);
         }
     }
 
@@ -686,6 +709,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         get('scope').textContent = pageOnly ? '范围：当前页' : '范围：全部候选';
         get('scope').setAttribute('aria-pressed', String(pageOnly));
         if (!enabled) {
+            warmViewport?.sync([]);
             syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
             syncCategoryControls(new Map(), false);
             syncOrdinaryCards({ listed: ordinary.map(card => [card, readCard(card, location.href)]),
@@ -728,11 +752,18 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const works = new Map(data.work.map(work => [work.code, work]));
         const flags = favoritesFrom(state, works);
         const savedCodes = new Set(data.saved.map(item => item.code));
+        const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
         const preferences = new Map(data.tag.map(item => [model.categoryKey(item.code), item.label]));
         syncCategoryControls(preferences, true);
-        syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state });
-        if (home && !shelf.open) return;
+        syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
+        const viewportCards = warmViewport ? entries.filter(([, work]) => work && !isBlocked(work))
+            .map(([card, work]) => [card, work.code]) : [];
+        if (home && !shelf.open) {
+            warmViewport?.sync(viewportCards);
+            return;
+        }
         if (nativeOnly && view === 'recommended') {
+            warmViewport?.sync(viewportCards);
             cards.replaceChildren();
             get('actors').hidden = true;
             get('status').textContent = '此页保留原生浏览与筛选。';
@@ -777,10 +808,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             }
             currentCodes = new Set(displayed.map(work => work.code));
         }
-        const moreCodes = new Set(data.feedback.filter(item => item.action === 'more').map(item => item.code));
-        displayed = displayed.map(work => ({
-            ...work, saved: savedCodes.has(work.code), moreRequested: moreCodes.has(work.code),
-        }));
         const identity = JSON.stringify([view, displayed, displayed.filter(work => model.hasCoverOpening(work.code)).map(work => work.code)]);
         if (previousCards !== identity) {
             cards.replaceChildren(...displayed.map((work, index) => {
@@ -795,9 +822,16 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
         for (const card of cards.children) {
             const work = card._laosijiRecommendation;
-            if (work) syncCardInfo(card.querySelector('.laosiji-list-preferences'),
-                works.get(work.code) || work, state, preferences, true);
+            if (!work) continue;
+            const footer = card.querySelector('.laosiji-list-preferences');
+            const combined = model.mergeWork(work, works.get(work.code) || {});
+            syncCardInfo(footer, combined, state, preferences, true);
+            syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved');
         }
+        if (home) warmViewport?.sync([
+            ...viewportCards,
+            ...[...cards.children].map(card => [card, card._laosijiRecommendation?.code]),
+        ]);
         const measured = data.event.filter(item => item.exposure).length;
         const watched = new Set(data.event.filter(item => item.recommended && item.watch >= 60).map(item => item.code)).size;
         get('status').textContent = displayed.length
@@ -886,7 +920,21 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         stable = true;
         hideCoverPreview();
         cockpit ||= laosijiRecommendationCockpit({
-            model, list, readCard, resolvePreview, cachedPreview, openDetail, writeFeedback,
+            model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, writeFeedback,
+            onClose: scheduleRefresh,
+            openTools,
+            decorateCard(host, work) {
+                let footer = host.querySelector('.laosiji-list-preferences');
+                if (!footer) {
+                    footer = cardMetadata.createFooter();
+                    host.append(footer);
+                }
+                const { enabled, epoch } = model.config();
+                const cached = GM_getValue(model.dataKey(epoch, 'work', work.code), null);
+                const combined = model.mergeWork(work, cached || {});
+                const preferences = new Map(model.collectData(epoch).tag.map(item => [model.categoryKey(item.code), item.label]));
+                syncCardInfo(footer, combined, library(), preferences, enabled);
+            },
             getContext() {
                 const origin = discovery || laosijiJavdbContext(document, location);
                 return { identity: origin.identity + ':' + pageOnly + ':' + model.config().epoch,

@@ -43,7 +43,10 @@ function page({ status = 200, headers = {}, login = false, mismatch = false, ima
         querySelector: () => login,
         querySelectorAll(selector) {
             assert.match(selector, /preview-images img/);
-            return images.map(value => ({ getAttribute: attr => attr === 'src' ? value : null }));
+            return images.map(value => ({
+                getAttribute: attr => attr === 'src' ? '/thumb/only.jpg' : null,
+                closest: () => value ? { getAttribute: attr => attr === 'href' ? value : null } : null,
+            }));
         },
     };
     const document = {
@@ -100,7 +103,7 @@ function page({ status = 200, headers = {}, login = false, mismatch = false, ima
 }
 
 test('binding is inert, detail and image requests coalesce across cards, and reopening uses memory', async () => {
-    const p = page({ images: ['/thumb/1.jpg', '/thumb/2.jpg', '/thumb/3.jpg'] });
+    const p = page({ images: ['/original/1.jpg', '/original/2.jpg', '/original/3.jpg'] });
     const left = p.card(a);
     const duplicate = p.card(a);
     const right = p.card(b);
@@ -109,22 +112,24 @@ test('binding is inert, detail and image requests coalesce across cards, and reo
     const results = await Promise.all([left.click(), duplicate.click(), left.load(), right.click()]);
     assert.equal(results[2], '已读取本片资料');
     assert.equal(p.peak(), 1);
-    assert.deepEqual(p.calls, [a.url, b.url, origin + '/thumb/1.jpg', origin + '/thumb/2.jpg']);
+    assert.deepEqual(p.calls, [a.url, b.url, origin + '/original/1.jpg']);
     assert.deepEqual(p.accepted, [[a.code, 'one'], [b.code, 'one']]);
     assert.equal(left.grid.children.length, 2);
     assert.equal(duplicate.grid.children.length, 2);
     assert.match(left.grid.children[0].src, /^data:image\/jpeg/);
+    await left.grid.children[1].children[1].onclick(event);
+    assert.deepEqual(p.calls, [a.url, b.url, origin + '/original/1.jpg', origin + '/original/2.jpg']);
     await left.click();
     await left.click();
     assert.equal(p.calls.length, 4);
 });
 
 test('already loaded details are passive and external images never load', async () => {
-    const p = page({ images: ['https://external.invalid/sample.jpg', 'data:image/png,raw'] });
+    const p = page({ images: ['https://external.invalid/sample.jpg', 'data:image/png,raw', null] });
     p.api.remember(a, p.doc);
     const left = p.card(a);
     await left.click();
-    assert.match(left.message.textContent, /暂无/);
+    assert.match(left.message.textContent, /没有找到原站提供的剧照大图/);
     assert.deepEqual(p.calls, []);
     for (const url of [origin + '/other', 'https://external.invalid/v/a', 'javascript:noop()']) {
         assert.equal(await p.card({ code: 'C', url }).load(), '暂无可用详情');
@@ -176,7 +181,7 @@ test('denial, login, unexpected detail and Retry-After all stop the shared queue
     }
 });
 
-test('collapsing during thumbnail transfer prevents the second image', async () => {
+test('collapsing during the first detail image never queues the next', async () => {
     const p = page({ images: ['/thumb/1.jpg', '/thumb/2.jpg'] });
     p.api.remember(a, p.doc);
     const left = p.card(a);
@@ -186,7 +191,7 @@ test('collapsing during thumbnail transfer prevents the second image', async () 
     await left.click();
     await pending;
     assert.deepEqual(p.calls, [origin + '/thumb/1.jpg']);
-    assert.equal(left.grid.children.length, 0);
+    assert.ok(left.grid.children[0].hidden);
 });
 
 test('timeout aborts the active fetch and holds the rest of the queue', async () => {
@@ -198,12 +203,12 @@ test('timeout aborts the active fetch and holds the rest of the queue', async ()
     assert.deepEqual(p.accepted, []);
 });
 
-test('oversized thumbnail without Content-Length stops before the next image', async () => {
-    const p = page({ images: ['/thumb/1.jpg', '/thumb/2.jpg'], payload: 'x'.repeat(256 * 1024 + 1) });
+test('oversized original without Content-Length stops before the next image', async () => {
+    const p = page({ images: ['/thumb/1.jpg', '/thumb/2.jpg'], payload: 'x'.repeat(4 * 1024 * 1024 + 1) });
     p.api.remember(a, p.doc);
     const left = p.card(a);
     await left.click();
     assert.deepEqual(p.calls, [origin + '/thumb/1.jpg']);
     assert.match(left.message.textContent, /过大/);
-    assert.equal(left.grid.children.length, 0);
+    assert.ok(left.grid.children[0].hidden);
 });
