@@ -949,7 +949,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, rank, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, monitorPlayback, trackPopup, sessionId, cardNavigation,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();
 
@@ -1609,14 +1609,23 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
 
     function writeFeedback(work, action) {
         const { enabled, epoch } = model.config();
-        if (!enabled) return;
+        if (!enabled) return false;
         const saving = action === 'save' || action === null;
         const key = model.dataKey(epoch, saving ? 'saved' : 'feedback', work.code);
-        lastFeedback = { key, epoch, previous: GM_getValue(key, null) };
-        GM_setValue(key, saving ? { code: work.code, saved: action === 'save', updatedAt: Date.now() }
-            : { code: work.code, action, updatedAt: Date.now() });
+        let previous;
+        try {
+            previous = GM_getValue(key, null);
+            if (action === 'more' && previous?.action === 'more') return true;
+            GM_setValue(key, saving ? { code: work.code, saved: action === 'save', updatedAt: Date.now() }
+                : { code: work.code, action, updatedAt: Date.now() });
+        } catch (error) {
+            if (action === 'more') return false;
+            throw error;
+        }
+        lastFeedback = { key, epoch, previous };
         if (view === 'recommended') stable = true;
         render();
+        return true;
     }
 
     function renderCard(work, position) {
@@ -1704,7 +1713,25 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             button.type = 'button';
             button.className = 'button is-small laosiji-rec-action';
             button.textContent = label;
-            button.onclick = () => writeFeedback(work, action);
+            if (action === 'more') {
+                button.setAttribute('aria-pressed', String(work.moreRequested));
+                button.title = '后续推荐会参考此偏好，当前范围内没有更多合适候选时，列表可能不变。';
+                if (work.moreRequested) button.textContent = '已记录偏好';
+                button.onclick = () => {
+                    if (work.moreRequested) return;
+                    if (!model.features(work).length) {
+                        button.textContent = '缺少推荐特征';
+                        button.title = '这张卡片暂时没有可用于匹配的演员、标签、系列、厂商或番号前缀。';
+                        return;
+                    }
+                    if (!writeFeedback(work, action)) {
+                        button.textContent = '偏好未保存';
+                        button.title = '无法保存推荐偏好，可点击重试。';
+                    }
+                };
+            } else {
+                button.onclick = () => writeFeedback(work, action);
+            }
             actions.append(button);
         }
         article.append(actions);
@@ -1844,7 +1871,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             currentCodes = new Set(displayed.map(work => work.code));
         }
         const savedCodes = new Set(data.saved.map(item => item.code));
-        displayed = displayed.map(work => ({ ...work, saved: savedCodes.has(work.code) }));
+        const moreCodes = new Set(data.feedback.filter(item => item.action === 'more').map(item => item.code));
+        displayed = displayed.map(work => ({
+            ...work, saved: savedCodes.has(work.code), moreRequested: moreCodes.has(work.code),
+        }));
         const identity = JSON.stringify([view, displayed, displayed.filter(work => model.hasCoverOpening(work.code)).map(work => work.code)]);
         if (previousCards !== identity) {
             cards.replaceChildren(...displayed.map((work, index) => {
