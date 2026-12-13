@@ -355,3 +355,22 @@ test('entering cockpit gives the single slot to the current work; stale homepage
     assert.match((await same).url,/SAME-4/);
     assert.equal(calls.filter(code=>code==='SAME-4').length,1);
 });
+
+test('manual retry rechecks a cached miss but still honors the server stop', async () => {
+    const misses=new Map([['thumb_preview_v1_RETRY-1',{value:{url:'',source:null},cachedAt:Date.now()}]]);
+    const calls=[];
+    let blocked=true;
+    const get=laosijiPreviewLoader({
+        read:async key=>misses.get(key),write:async(key,value)=>misses.set(key,{value,cachedAt:Date.now()}),
+        sessionRead:()=>'',sessionWrite(){},sources:()=>['known'],wait:async()=>{},
+        makeBackground:live=>({stopped:()=>blocked || !live(),blocked:()=>blocked,forSource:()=>()=>{}}),
+        load:async (_source,code)=>{calls.push(code);return 'https://fixture.invalid/sheet.png';},
+    });
+    assert.equal((await get('RETRY-1')).url,'');
+    assert.equal((await get.retry('RETRY-1',()=>true)).blocked,true);
+    assert.equal(calls.length,0);
+    blocked=false;
+    assert.equal((await get.retry('RETRY-1',()=>true)).url,'https://fixture.invalid/sheet.png');
+    assert.equal((await get.retry('RETRY-1',()=>true)).url,'https://fixture.invalid/sheet.png');
+    assert.deepEqual(calls,['RETRY-1']);
+});

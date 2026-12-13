@@ -1027,3 +1027,28 @@ test('推荐驾驶舱串联本地后续作品，每次最多补 8 部，保留�
     get('previous').click();
     assert.equal(get('progress').textContent, '28 / 29');
 });
+
+test('待看接续只保存本机作品号，重载后恢复，处理完末尾可清除', () => {
+    const prefix = 'laosijiRecommendations.data.v1.test.';
+    const cursor = 'laosijiRecommendations.pendingResume.v1';
+    const codes = ['SAVE-1','SAVE-2'];
+    const seed = codes.map((code,index)=>[prefix+'saved.'+code,{code,saved:true,updatedAt:10-index}]);
+    let page = rankingPage(codes,{seed});
+    page.control('saved').click();
+    page.control('resume').click();
+    let get = name => page.body.children.at(-1).controls.get(name);
+    get('next').click();
+    assert.equal(page.values.get(cursor),'SAVE-2');
+    get('close').click();
+    page = rankingPage(codes,{seed:[...page.values]});
+    page.control('saved').click();
+    assert.equal(page.control('resume').textContent,'继续待看');
+    page.control('resume').click();
+    assert.match(get('title').textContent,/^SAVE-2/);
+    get('finish-pending').click();
+    assert.equal(page.values.get(cursor),'SAVE-1');
+    get('finish-pending').click();
+    assert.equal(page.values.has(cursor),false);
+    get('undo').click();
+    assert.equal(page.values.get(cursor),'SAVE-1');
+});

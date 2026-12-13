@@ -140,10 +140,11 @@ async function run(browser) {
         [daily2, chartNav + chartCards(3)],
         [weekly, chartNav + chartCards(2,3)],
     ]);
-    const continuationDelays = new Map();
+    const continuationDelays = new Map(), onRequestArrival = new Map();
     await context.route('**/*', async route => {
         const url = route.request().url();
         requests.push(url);
+        onRequestArrival.get(url)?.();
         if (continuationDelays.has(url)) await continuationDelays.get(url);
         if (url === sheet) return route.fulfill({contentType: 'image/svg+xml',
             body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
@@ -157,12 +158,12 @@ async function run(browser) {
         if (bufferEnabled) await page.evaluate(mode => {
             window.fixtureBufferedBytes = [];
             deps.preloadPreview = async (url, live) => {
-                if (!live() || mode === 'native-fallback') return {};
+                if (!live() || mode === 'native-fallback' || mode === 'native-no-address') return {};
                 window.fixtureBufferedBytes.push(url);
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
             };
-            deps.warmPreview = async code => ({url:'https://fixture.invalid/buffer/' + code + '.png'});
+            deps.warmPreview = async code => mode === 'native-no-address' ? {} : ({url:'https://fixture.invalid/buffer/' + code + '.png'});
         }, bufferEnabled);
         await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps); window.fixtureWorkbench = () => laosijiOpenBrowseWorkbench();');
     };
@@ -539,9 +540,11 @@ async function run(browser) {
     await toolFrame.locator('.laosiji-popup-save').waitFor();
     assert.equal(await cockpit.locator('#jav-dialog-open-root').getAttribute('data-inline'), '');
     assert.equal(await page.locator('#jav-dialog-open-root').count(), 1);
-    await cockpit.getByRole('link', {name:'返回预览'}).click();
+    await cockpit.getByRole('link', {name:'返回预览'}).focus();
+    await page.keyboard.press('Escape');
     assert.equal(await cockpit.locator('#jav-dialog-open-root').count(), 0);
     assert.equal(await picture.evaluate(view => view.scrollTop), 250);
+    assert.equal(await picture.evaluate(view => document.activeElement === view), true);
     assert.equal(await cockpit.getByRole('button', {name:'返回原处'}).isVisible(), true);
     const dismiss = cockpit.locator('[data-cockpit="dismiss"]');
     await dismiss.click();
@@ -736,7 +739,7 @@ async function run(browser) {
         GM_setValue(key + 'feedback.TEST-032', {code:'TEST-032', action:'more', updatedAt:Date.now()});
     });
     const requestStart = requests.indexOf(stream);
-    const pendingPage = page.waitForRequest(stream2);
+    const pendingPage = new Promise(resolve => onRequestArrival.set(stream2, resolve));
     await page.locator('[data-rec="cockpit"]').click();
     const progress = cockpit.locator('[data-cockpit="progress"]');
     const titleNode = cockpit.locator('[data-cockpit="title"]');
@@ -782,7 +785,7 @@ async function run(browser) {
     let releaseClosing;
     continuationDelays.set(closing2, new Promise(resolve => { releaseClosing = resolve; }));
     await visit(closing);
-    const started = page.waitForRequest(closing2);
+    const started = new Promise(resolve => onRequestArrival.set(closing2, resolve));
     await page.locator('[data-rec="cockpit"]').click();
     await started;
     await page.keyboard.press('Escape');
@@ -818,6 +821,24 @@ async function run(browser) {
     await page.waitForFunction(() => previewIntents.includes('TEST-02'));
     assert.deepEqual(await page.evaluate(() => previewIntents),['TEST-02']);
     await page.mouse.move(0,0);
+    const noAddressPage = origin + '/search?q=no-preview-address&type=1';
+    documents.set(noAddressPage, chartCards(83,84));
+    const noAddressDetail = origin + '/v/item84';
+    documents.set(noAddressDetail, '<main><div class="tile-images preview-images"><a href="/one.png"><img data-src="/thumb-a.png"></a></div></main>');
+    const noAddressFrom = requests.length;
+    await page.evaluate(() => {
+        const key = 'laosijiRecommendations.settings.v1';
+        const settings = GM_getValue(key);
+        GM_setValue(key,{...settings,browse:{...settings.browse,initialView:'preview'}});
+    });
+    await visit(noAddressPage, 'native-no-address');
+    await page.locator('.movie-list [data-code="TEST-083"]').getByRole('button',{name:'从这张开始'}).click();
+    // The first work is crossed before the 400ms intent threshold.
+    await page.keyboard.press('ArrowRight');
+    await picture.locator('img[src="' + photos[0] + '"]').waitFor();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-084/);
+    assert.deepEqual(requests.slice(noAddressFrom), [noAddressPage, noAddressDetail, photos[0]]);
+    await page.keyboard.press('Escape');
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 

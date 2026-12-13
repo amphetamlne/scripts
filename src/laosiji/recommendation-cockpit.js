@@ -594,7 +594,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (seconds >= 3) model.record(current.code, entry => { entry.preview = Math.max(entry.preview || 0, Math.min(20, seconds)); });
     }
 
-    function primePreview(code, foreground) {
+    function primePreview(code, foreground, retry = false) {
         const existing = warmResults.get(code);
         if (existing?.result?.url) return existing.task;
         if (existing && !foreground && !existing.foreground) return existing.task;
@@ -604,7 +604,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const live = foreground
             ? () => foreground() && !document.hidden && model.config().enabled
             : stillAhead;
-        const task = Promise.resolve(warmPreview(code, live, !!foreground)).then(result => {
+        const task = Promise.resolve(warmPreview(code, live, !!foreground, retry)).then(result => {
             record.result = result;
             // Access limits are enforced centrally. Don't pin a failed local warmup promise forever.
             if (!result?.url && warmResults.get(code) === record) warmResults.delete(code);
@@ -721,6 +721,29 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         }
     }
 
+    async function showSiteStills(work, alive, wait = false) {
+        const active = () => alive() && mode === 'preview' && !document.hidden;
+        if (!active()) return;
+        // No speculative detail downloads while someone is rapidly moving across cards.
+        if (wait) {
+            get('preview').textContent = '暂无三源预览 · 可尝试站内剧照';
+            await delay(400);
+        }
+        if (!active()) return;
+        get('preview').textContent = '正在准备站内剧照…';
+        const frames = await loadManifest(work, active);
+        if (!active()) return;
+        get('retry').hidden = false;
+        if (!frames.length) {
+            get('preview').textContent = '未取得预览或站内剧照，可手动重试';
+            return;
+        }
+        isSheet = false;
+        previews = frames;
+        get('stills-fallback').hidden = true;
+        restoredFrame(work);
+    }
+
     function loadCurrentSheet(work, url, alive, retry = false, source) {
         const currentPane = () => alive() && mode === 'preview';
         const start = async cached => {
@@ -735,15 +758,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (preloadPreview && !cached?.url && !cached?.onDemandOnly) {
                 // A binary-cache miss is not an access grant. If the preview can't be shown,
                 // use the current work's own gallery, not another fetch around the rejected source.
-                get('preview').textContent = '正在准备站内剧照…';
-                const frames = await loadManifest(work, currentPane);
-                if (!currentPane()) return;
-                get('retry').hidden = false;
-                if (frames.length) {
-                    isSheet = false;
-                    previews = frames;
-                    restoredFrame(work);
-                } else get('preview').textContent = '未取得预览或站内剧照，可手动重试';
+                await showSiteStills(work, currentPane);
                 return;
             }
             previews = [cached?.url || url];
@@ -969,8 +984,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const readyBeforePaint = mode === 'preview' && (warmedImages.get(work?.code)?.result?.url || paintedImages.get(work?.code));
         if (mode !== 'tools' && !imageCache.has(readyBeforePaint)) picture(work?.cover, false, true);
         maybeRefill();
+        if (anchorSession?.pending) onPendingPosition?.(work?.code || '');
         if (!work) return;
-        if (anchorSession?.pending) onPendingPosition?.(work.code);
         get('detail').textContent = mode === 'tools' ? (beforeTools === 'card' ? '返回卡片' : '返回预览') : '站内详情';
         get('detail').href = work.url;
         get('detail').dataset.cockpitCode = work.code;
@@ -1015,12 +1030,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                     if (alive()) return loadCurrentSheet(work, sheet, alive, retry, item?.source);
                 }).then(() => {
                     if (alive()) {
-                        get('stills-fallback').hidden = isSheet || !decorateCard;
+                        get('stills-fallback').hidden = previews.length > 0 || !decorateCard;
                         if (get('retry').hidden) void fillWindow();
                     }
                 });
             } else {
-                const foreground = primePreview(work.code, () => alive() && mode === 'preview');
+                const foreground = primePreview(work.code, () => alive() && mode === 'preview', retry);
                 foreground.then(async result => {
                     if (!alive() || mode !== 'preview') return;
                     const url = model.absoluteUrl(result?.url);
@@ -1031,13 +1046,21 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                         softPause = !!result.softPause;
                         showCooldown();
                         get('retry').hidden = false;
-                    } else get('preview').textContent = '暂无三源预览，已显示封面';
+                    } else if (preloadPreview) await showSiteStills(work, alive, true);
+                    else {
+                        get('preview').textContent = '暂无三源预览，已显示封面';
+                        get('retry').hidden = false;
+                    }
                     if (alive()) {
-                        get('stills-fallback').hidden = isSheet || !decorateCard;
+                        get('stills-fallback').hidden = previews.length > 0 || !decorateCard;
                         if (get('retry').hidden) void fillWindow();
                     }
                 }).catch(() => {
-                    if (alive() && mode === 'preview') get('preview').textContent = '三源预览暂不可用，已显示封面';
+                    if (alive() && mode === 'preview') {
+                        get('preview').textContent = '三源预览暂不可用，可手动重试';
+                        get('retry').hidden = false;
+                        get('stills-fallback').hidden = !decorateCard;
+                    }
                 });
             }
             if (!preloadPreview && !retry && model.browseOptions().preheat) for (const upcoming of history.slice(cursor + 1, cursor + 6)) primePreview(upcoming.code);
@@ -1348,12 +1371,14 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('frame-next').onclick = () => { if (frameIndex < previews.length - 1) setFrame(frameIndex + 1); };
     function setMode(next) {
         if (mode === next || (next === 'tools' && (!openTools || !current))) return;
+        const returning = mode === 'tools' && next !== 'tools';
         if (next === 'tools') beforeTools = mode;
         mode = next;
         if (next !== 'tools') clearTools();
         generation++;
         if (root.hidden) return;
         show(current);
+        if (returning && model.browseOptions().arrows) get('picture').focus({preventScroll:true});
         if (next === 'tools') {
             releaseTools = openTools(get('detail'), get('native-tools'), () => {
                 releaseTools = null;
@@ -1414,7 +1439,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     };
     function moveGallery(direction) {
         const gallery = stillGallery();
-        if (!gallery?.open || gallery.hidden) return false;
+        if (!gallery?.open || gallery.hidden || !gallery.getClientRects().length) return false;
         const buttons = gallery.querySelector('.laosiji-still-tools')?.querySelectorAll('button');
         if (!buttons?.length) return false;
         buttons[direction < 0 ? 0 : 1]?.click();
@@ -1548,6 +1573,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (event.key === 'Escape') {
             event.preventDefault();
             if (get('tag-controls').open && toggleTags(false)) return;
+            if (mode === 'tools') { setMode(beforeTools); return; }
             close();
             return;
         }

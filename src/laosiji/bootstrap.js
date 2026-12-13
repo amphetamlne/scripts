@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.37
+// @version      3.5.38
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -514,7 +514,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = null; pump(); });
     }
 
-    const get = (code, visible, prioritized = !visible, image = false, provenance) => {
+    const get = (code, visible, prioritized = !visible, image = false, provenance, refreshMissing = false) => {
         const id = image ? String(code || '') : String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
         const cacheId = image ? 'image:' + id : id;
@@ -526,12 +526,13 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         const channel = !visible ? 'manual' : prioritized ? 'focused' : visible;
         const existing = inFlight.get(cacheId);
         if (existing && !existing.controller.signal.aborted) {
+            if (refreshMissing) existing.refreshMissing = true;
             if (provenance && !existing.provenance) existing.provenance = provenance;
             existing.subscribers.set(channel, subscriber);
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code: id, subscribers, image, provenance, controller:new AbortController() };
+        const job = { code:id, subscribers, image, provenance, refreshMissing, controller:new AbortController() };
         job.live = () => !job.controller.signal.aborted && [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
@@ -540,7 +541,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         job.task = Promise.resolve().then(async () => {
             if (!image) {
                 const item = await read(`thumb_preview_v1_${id}`);
-                if (valid(item)) return item.value;
+                if (valid(item) && (item.value.url || !job.refreshMissing)) return item.value;
             }
             if (!job.live()) return missing();
             return new Promise((finish, fail) => { Object.assign(job, { finish, fail }); jobs.push(job); pump(); });
@@ -549,6 +550,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         return job.task;
     };
     get.image = (url, visible, prioritized = false, source) => get(url, visible, prioritized, true, source);
+    get.retry = (code, visible) => get(code, visible, true, false, undefined, true);
     get.prune = () => {
         if (active && !active.live()) active.controller.abort();
         else pump();
