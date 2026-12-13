@@ -1,0 +1,460 @@
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, cachedPreview, openDetail, writeFeedback, onVisible, candidates, getContext }) {
+    const root = document.createElement('div');
+    root.id = 'laosiji-recommendation-cockpit';
+    root.hidden = true;
+    root.innerHTML = `
+        <style>
+        #laosiji-recommendation-cockpit[hidden],#laosiji-recommendation-cockpit [hidden]{display:none!important}
+        #laosiji-recommendation-cockpit{position:fixed;inset:0;z-index:10000090;background:#11151b;color:#edf1f6;
+            display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:auto;padding:clamp(10px,2.5vw,32px);gap:12px}
+        #laosiji-recommendation-cockpit header,#laosiji-recommendation-cockpit footer{width:min(100%,1060px);margin:0 auto;
+            display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-media{margin:0 auto;width:min(100%,1060px);min-height:140px;
+            background:#080a0d;border:1px solid #343b47;display:grid;grid-template-rows:minmax(0,1fr) auto;
+            overscroll-behavior:contain;overflow:hidden}
+        #laosiji-recommendation-cockpit .rec-cockpit-picture{min-height:0;display:grid;place-items:center;overflow:auto}
+        #laosiji-recommendation-cockpit img{display:block;max-width:100%;max-height:100%;height:100%;object-fit:contain;user-select:none}
+        #laosiji-recommendation-cockpit img.rec-cockpit-sheet{max-height:none;height:auto;align-self:start}
+        #laosiji-recommendation-cockpit .rec-cockpit-tools{display:flex;justify-content:center;gap:6px;align-items:center;flex-wrap:wrap;padding:8px}
+        #laosiji-recommendation-cockpit button,#laosiji-recommendation-cockpit .button{min-height:34px;background:#202733;color:inherit;
+            border:1px solid #424b5b;border-radius:4px;padding:4px 10px;cursor:pointer;font:inherit}
+        #laosiji-recommendation-cockpit button[aria-pressed="true"]{color:#bfe8db;border-color:#77b6a6}
+        #laosiji-recommendation-cockpit button:disabled{opacity:.55;cursor:default}
+        #laosiji-recommendation-cockpit small{color:#b4bdcb}
+        #laosiji-recommendation-cockpit [data-cockpit="title"]{margin:0;color:inherit;font-size:1rem;overflow-wrap:anywhere}
+        #laosiji-recommendation-cockpit footer>div{width:100%}
+        #laosiji-recommendation-cockpit .rec-cockpit-nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-nav output{min-width:6ch;text-align:center}
+        #laosiji-recommendation-cockpit [data-cockpit="categories"]{overflow-wrap:anywhere}
+        #laosiji-recommendation-cockpit button:focus-visible,#laosiji-recommendation-cockpit a:focus-visible{outline:2px solid #a7e2d2;outline-offset:2px}
+        @media(max-width:560px){
+            #laosiji-recommendation-cockpit{grid-template-rows:auto minmax(120px,1fr) auto;gap:8px}
+            #laosiji-recommendation-cockpit header{align-items:flex-start}
+            #laosiji-recommendation-cockpit .rec-cockpit-tools{justify-content:flex-start}
+        }
+        </style>
+        <header>
+            <div><strong>推荐驾驶舱</strong><br><small data-cockpit="context"></small></div>
+            <div class="rec-cockpit-nav" aria-label="作品导航">
+                <button data-cockpit="previous" type="button">上一部</button>
+                <output data-cockpit="progress" aria-label="作品进度"></output>
+                <button data-cockpit="next" type="button">下一部</button>
+                <button data-cockpit="close" type="button">关闭</button>
+            </div>
+        </header>
+        <section class="rec-cockpit-media" data-cockpit="media" aria-label="作品预览">
+            <div class="rec-cockpit-picture" data-cockpit="picture"></div>
+            <div class="rec-cockpit-tools">
+                <button data-cockpit="frame-prev" type="button" hidden>上一张图</button>
+                <small data-cockpit="preview" role="status"></small>
+                <button data-cockpit="frame-next" type="button" hidden>下一张图</button>
+                <button data-cockpit="external" type="button" hidden>查找三源预览</button>
+            </div>
+        </section>
+        <footer>
+            <div>
+                <h2 data-cockpit="title"></h2>
+                <small data-cockpit="categories"></small>
+                <small data-cockpit="reason"></small>
+            </div>
+            <div>
+                <small data-cockpit="feed" role="status"></small>
+                <button data-cockpit="boards" type="button" hidden>读取站内榜单</button>
+            </div>
+            <div class="rec-cockpit-tools">
+                <button data-cockpit="like" type="button" aria-pressed="false">多推类似</button>
+                <button data-cockpit="save" type="button" aria-pressed="false">加入待看</button>
+                <button data-cockpit="dismiss" type="button">不感兴趣</button>
+                <a data-cockpit="detail" class="button" href="#">详情</a>
+                <span data-cockpit="rating"></span>
+            </div>
+        </footer>`;
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-label', '推荐驾驶舱');
+    const get = key => root.querySelector(`[data-cockpit="${key}"]`);
+    const history = [];
+    const pending = new Map();
+    const imageCache = new Map();
+    let cursor = -1;
+    let current;
+    let frameIndex = 0;
+    let previews = [];
+    let isSheet = false;
+    let boardBusy = false;
+    let externalBusy = false;
+    let nextExternal = 0;
+    let siteQueue = Promise.resolve();
+    let siteStart = 0;
+    let siteCooldown = 0;
+    let activeRequest;
+    let generation = 0;
+    let shownAt = 0;
+    let mediaReady = false;
+    let exposureTimer;
+    let context;
+    let focusBefore;
+    const scopeKey = (type, code) => model.dataKey(model.config().epoch, type, code);
+    const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function articleUrl(value) {
+        const href = model.absoluteUrl(value);
+        return href && new URL(href).origin === location.origin ? href : '';
+    }
+
+    function queuePage(url, valid) {
+        const run = async () => {
+            if (!valid() || Date.now() < siteCooldown) return null;
+            await delay(Math.max(0, 850 - (Date.now() - siteStart)));
+            if (!valid() || Date.now() < siteCooldown) return null;
+            siteStart = Date.now();
+            const controller = new AbortController();
+            activeRequest = controller;
+            try {
+                const response = await fetch(url, { credentials: 'same-origin',
+                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]) });
+                if ([401, 403, 429].includes(response.status)) {
+                    const raw = response.headers.get('Retry-After');
+                    const seconds = /^\d+$/.test(raw || '') ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
+                    siteCooldown = Date.now() + Math.max(60000, seconds || 0);
+                }
+                if (!response.ok || !articleUrl(response.url)) return null;
+                return new DOMParser().parseFromString(await response.text(), 'text/html');
+            } catch { return null; }
+            finally { if (activeRequest === controller) activeRequest = null; }
+        };
+        const task = siteQueue.then(run);
+        siteQueue = task.catch(() => null);
+        return task;
+    }
+
+    function chartLinks(doc, base) {
+        const labels = [[/月榜/, 'JavDB 月榜'], [/[周週]榜/, 'JavDB 周榜'], [/[热熱]播/, 'JavDB 热播'], [/TOP\s*250/i, 'JavDB TOP250']];
+        const entries = new Map();
+        for (const anchor of doc.querySelectorAll('a[href*="/rankings"]')) {
+            const url = articleUrl(model.absoluteUrl(anchor.getAttribute('href'), base));
+            if (!url || /actors|actresses/i.test(new URL(url).pathname) || /演員|演员/.test(anchor.textContent)) continue;
+            for (const [pattern, label] of labels) {
+                if (pattern.test(model.clean(anchor.textContent)) && !entries.has(label)) entries.set(label, url);
+            }
+        }
+        return entries;
+    }
+
+    async function loadBoards(viewEpoch) {
+        if (boardBusy) return;
+        boardBusy = true;
+        const storeEpoch = model.config().epoch;
+        const alive = () => !root.hidden && viewEpoch === generation && model.config().epoch === storeEpoch;
+        const marker = model.dataKey(storeEpoch, 'cockpit', 'boards');
+        let cache;
+        const seen = new Set();
+        try {
+            cache = GM_getValue(marker, {});
+            const todo = new Map(chartLinks(document, location.href));
+            if (!todo.has('JavDB 月榜') && !cache['JavDB 月榜']?.url) {
+                const seed = [...document.querySelectorAll('a[href*="/rankings/movies"]')]
+                    .map(node => articleUrl(node.href)).find(Boolean) || todo.get('JavDB 热播');
+                if (seed) {
+                    const doc = await queuePage(seed, alive);
+                    if (doc && alive()) {
+                        for (const [label, href] of chartLinks(doc, seed)) if (!todo.has(label)) todo.set(label, href);
+                    }
+                }
+            }
+            for (const label of ['JavDB 月榜', 'JavDB 周榜', 'JavDB 热播', 'JavDB TOP250']) {
+                if (!alive()) return;
+                const seed = todo.get(label) || cache[label]?.url;
+                const url = articleUrl(seed);
+                if (!url || !/^\/rankings(?:\/|$)/.test(new URL(url).pathname) || seen.has(url)) continue;
+                if (cache[label]?.url === url && cache[label]?.at > Date.now() - 12 * 3600000) continue;
+                seen.add(url);
+                const doc = await queuePage(url, alive);
+                if (!doc || !alive()) continue;
+                for (const [name, href] of chartLinks(doc, url)) if (!todo.has(name)) todo.set(name, href);
+                publishBoard(doc, url, label);
+            }
+        } finally {
+            boardBusy = false;
+            if (alive() && cache) {
+                const retained = current?.code;
+                refreshBatch(retained);
+                get('feed').textContent = history.length ? '已更新榜单候选' : '未取得可推荐的榜单作品';
+                get('boards').disabled = false;
+            }
+        }
+        function publishBoard(doc, url, label) {
+            seen.add(url);
+            const at = Date.now();
+            const entries = [...(list(doc)?.querySelectorAll(':scope > .item') || [])].slice(0, 30).map((node, index) =>
+                readCard(node, url, { charts: { [label]: { at, position: index + 1 } } })).filter(Boolean);
+            if (!entries.length) return;
+            model.rememberWorks(entries, storeEpoch);
+            cache[label] = { url, at };
+            GM_setValue(marker, cache);
+        }
+    }
+
+    function loadManifest(work, valid) {
+        const file = scopeKey('cockpit', 'frames');
+        const cache = GM_getValue(file, {});
+        const saved = cache[work.code];
+        if (Array.isArray(saved?.urls) && saved.at > Date.now() - (saved.urls.length ? 12 * 3600000 : 20 * 60000)) {
+            return Promise.resolve(saved.urls);
+        }
+        if (pending.has(work.code)) return pending.get(work.code);
+        const url = articleUrl(work.url);
+        if (!url) return Promise.resolve([]);
+        const epoch = model.config().epoch;
+        const task = queuePage(url, valid).then(doc => {
+            if (!doc || model.config().epoch !== epoch) return [];
+            const urls = [...new Set([...doc.querySelectorAll('.tile-images.preview-images img, #sample-waterfall img')]
+                .map(image => [image.getAttribute('data-src'), image.getAttribute('src'), image.closest('a[href]')?.getAttribute('href')]
+                    .map(value => model.absoluteUrl(value, url)).find(Boolean)).filter(Boolean))].slice(0, 30);
+            const entries = { ...GM_getValue(file, {}), [work.code]: { at: Date.now(), urls } };
+            GM_setValue(file, Object.fromEntries(Object.entries(entries).sort((a, b) => b[1].at - a[1].at).slice(0, 90)));
+            return urls;
+        }).finally(() => pending.delete(work.code));
+        pending.set(work.code, task);
+        return task;
+    }
+
+    function picture(url, sheet = false, fallback = false) {
+        const view = get('picture');
+        view.replaceChildren();
+        if (!url) return;
+        const cached = imageCache.get(url);
+        const image = cached || document.createElement('img');
+        image.alt = sheet ? '整片抽帧预览图' : fallback ? '作品封面' : `剧照 ${frameIndex + 1} / ${previews.length}`;
+        image.draggable = false;
+        image.classList.toggle('rec-cockpit-sheet', sheet);
+        image.referrerPolicy = 'no-referrer';
+        image.onload = () => {
+            if (!fallback) mediaReady = true;
+            imageCache.delete(url);
+            imageCache.set(url, image);
+            if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
+        };
+        image.onerror = () => {
+            if (!view.contains(image)) return;
+            if (!fallback) {
+                get('preview').textContent = '这张图加载失败';
+                get('external').hidden = false;
+            }
+            view.replaceChildren();
+        };
+        view.append(image);
+        if (!cached) image.src = url;
+        else if (!fallback) mediaReady = true;
+        view.scrollTop = 0;
+    }
+
+    function setFrame(index) {
+        frameIndex = index;
+        get('frame-prev').hidden = get('frame-next').hidden = previews.length < 2;
+        get('frame-prev').disabled = index <= 0;
+        get('frame-next').disabled = index >= previews.length - 1;
+        get('preview').textContent = isSheet ? '整片抽帧拼图 · 可向下滚动' : `站内剧照 ${index + 1} / ${previews.length}`;
+        picture(previews[index], isSheet);
+    }
+
+    function updateButtons(work) {
+        const like = GM_getValue(scopeKey('feedback', work.code), null)?.action === 'more';
+        const saved = GM_getValue(scopeKey('saved', work.code), null)?.saved
+            ?? (GM_getValue(scopeKey('feedback', work.code), null)?.action === 'save');
+        get('like').textContent = like ? '已记录偏好' : '多推类似';
+        get('like').setAttribute('aria-pressed', String(like));
+        get('save').textContent = saved ? '已加入待看' : '加入待看';
+        get('save').setAttribute('aria-pressed', String(saved));
+    }
+
+    function rememberDwell() {
+        if (!current || !mediaReady || document.hidden) return;
+        const seconds = Math.floor((performance.now() - shownAt) / 1000);
+        if (seconds >= 3) model.record(current.code, entry => { entry.preview = Math.max(entry.preview || 0, Math.min(20, seconds)); });
+    }
+
+    function show(work) {
+        rememberDwell();
+        clearTimeout(exposureTimer);
+        current = work || null;
+        mediaReady = false;
+        shownAt = performance.now();
+        frameIndex = 0;
+        previews = [];
+        isSheet = false;
+        get('frame-prev').hidden = get('frame-next').hidden = get('external').hidden = true;
+        for (const button of ['like', 'save', 'dismiss', 'detail', 'rating']) get(button).hidden = !work;
+        get('previous').disabled = cursor <= 0;
+        get('next').disabled = cursor < 0 || cursor + 1 >= history.length;
+        get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
+        get('feed').textContent = work ? '' : '当前范围暂无可推荐作品';
+        get('preview').textContent = work ? '正在读取抽帧预览…' : '';
+        get('title').textContent = work ? `${work.code} ${work.title || ''}` : '';
+        const categories = model.categoryNames(work?.tags || []).slice(0, 3);
+        get('categories').textContent = categories.length ? categories.join(' · ') + '　' : '';
+        get('reason').textContent = work ? [...new Set([work.reason, ...(work.reasons || []).slice(0, 2)])].filter(Boolean).join(' · ') : '';
+        picture(work?.cover, false, true);
+        if (!work) return;
+        get('detail').href = work.url;
+        get('detail').dataset.cockpitCode = work.code;
+        get('rating').replaceChildren(model.renderCoverRating(work.code));
+        updateButtons(work);
+        const token = generation;
+        const alive = () => !root.hidden && token === generation && current === work;
+        exposureTimer = setTimeout(() => { if (alive() && !document.hidden) onVisible(work); }, 900);
+        const existing = GM_getValue(scopeKey('cockpit', 'sheets'), {})[work.code];
+        const sheet = model.absoluteUrl(existing?.at > Date.now() - 12 * 3600000 && existing.url || cachedPreview?.(work.code));
+        if (sheet) {
+            previews = [sheet];
+            isSheet = true;
+            setFrame(0);
+        }
+        (sheet ? Promise.resolve([]) : loadManifest(work, alive)).then(frames => {
+            if (!alive()) return;
+            get('external').hidden = false;
+            if (frames.length && !isSheet) { previews = frames; setFrame(0); }
+            else if (!isSheet) get('preview').textContent = '站内暂无可用剧照';
+        }).catch(() => {
+            if (alive()) get('preview').textContent = '预览暂不可用';
+        });
+    }
+
+    function refreshBatch(retained) {
+        const batch = candidates(new Set());
+        const byCode = new Map(batch.map(work => [work.code, work]));
+        const stable = history.map(work => byCode.get(work.code)).filter(Boolean);
+        const seen = new Set(stable.map(work => work.code));
+        history.splice(0, history.length, ...[...stable, ...batch.filter(work => !seen.has(work.code))].slice(0, 24));
+        const position = history.findIndex(work => work.code === retained);
+        cursor = history.length ? Math.max(0, position) : -1;
+        show(history[cursor]);
+    }
+
+    function next() {
+        if (cursor + 1 < history.length) show(history[++cursor]);
+    }
+
+    function close() {
+        if (root.hidden) return;
+        rememberDwell();
+        current = null;
+        generation++;
+        root.hidden = true;
+        clearTimeout(exposureTimer);
+        activeRequest?.abort();
+        focusBefore?.focus({ preventScroll: true });
+    }
+
+    get('close').onclick = close;
+    get('next').onclick = next;
+    get('previous').onclick = () => { if (cursor > 0) show(history[--cursor]); };
+    get('boards').onclick = () => {
+        if (context?.pageOnly || boardBusy) return;
+        get('boards').disabled = true;
+        get('feed').textContent = '正在读取站内榜单…';
+        loadBoards(generation).catch(() => {
+            if (!root.hidden) get('feed').textContent = '榜单暂不可用';
+        }).finally(() => { get('boards').disabled = false; });
+    };
+    get('like').onclick = () => {
+        if (!current || get('like').getAttribute('aria-pressed') === 'true') return;
+        if (!model.features(current).length) {
+            get('feed').textContent = '此作品缺少可用于推荐的特征';
+            return;
+        }
+        if (!writeFeedback(current, 'more')) {
+            get('feed').textContent = '偏好未保存，可重试';
+            return;
+        }
+        updateButtons(current);
+    };
+    get('save').onclick = () => {
+        if (!current) return;
+        writeFeedback(current, get('save').getAttribute('aria-pressed') === 'true' ? null : 'save');
+        updateButtons(current);
+    };
+    get('dismiss').onclick = () => {
+        if (!current) return;
+        writeFeedback(current, 'dismiss');
+        history.splice(cursor, 1);
+        cursor = Math.min(cursor, history.length - 1);
+        show(history[cursor]);
+    };
+    get('detail').onclick = event => {
+        if (!current || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const state = model.config();
+        rememberDwell();
+        mediaReady = false;
+        model.record(current.code, entry => { entry.click = true; });
+        GM_setValue(model.dataKey(state.epoch, 'attribution', current.code), { code: current.code, updatedAt: Date.now() });
+        openDetail(get('detail'));
+    };
+    get('frame-prev').onclick = () => { if (frameIndex > 0) setFrame(frameIndex - 1); };
+    get('frame-next').onclick = () => { if (frameIndex < previews.length - 1) setFrame(frameIndex + 1); };
+    get('external').onclick = async () => {
+        if (!current || externalBusy) return;
+        if (Date.now() < nextExternal) { get('preview').textContent = '请稍等几秒再查第三方'; return; }
+        const work = current;
+        const key = scopeKey('cockpit', 'sheets');
+        const saved = GM_getValue(key, {})[work.code];
+        externalBusy = get('external').disabled = true;
+        get('preview').textContent = '正在查找抽帧拼图…';
+        try {
+            const result = saved && saved.at > Date.now() - (saved.url ? 12 * 3600000 : 20 * 60000) ? saved : await resolvePreview(work.code);
+            const url = model.absoluteUrl(result?.url);
+            if (result !== saved && scopeKey('cockpit', 'sheets') === key) {
+                const cache = { ...GM_getValue(key, {}), [work.code]: { at: Date.now(), url } };
+                GM_setValue(key, Object.fromEntries(Object.entries(cache).sort((a, b) => b[1].at - a[1].at).slice(0, 60)));
+            }
+            if (root.hidden || current !== work) return;
+            if (!url) { get('preview').textContent = '没有找到抽帧拼图'; return; }
+            previews = [url];
+            isSheet = true;
+            setFrame(0);
+        } catch { if (!root.hidden && current === work) get('preview').textContent = '第三方预览暂不可用'; }
+        finally {
+            nextExternal = Date.now() + 2500;
+            externalBusy = get('external').disabled = false;
+        }
+    };
+    root.addEventListener('keydown', event => {
+        if (document.querySelector('#jav-dialog-open-root')) return;
+        if (event.key === 'Tab') {
+            const controls = [...root.querySelectorAll('button:not(:disabled), a[href]')].filter(node =>
+                !node.closest('[hidden]') && node.getClientRects().length);
+            const boundary = event.shiftKey ? controls[0] : controls.at(-1);
+            if (boundary && document.activeElement === boundary) {
+                event.preventDefault();
+                (event.shiftKey ? controls.at(-1) : controls[0]).focus();
+            }
+            return;
+        }
+        if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest('select,input,textarea')) return;
+        const controls = { ArrowLeft: 'previous', ArrowRight: 'next', ArrowUp: 'frame-prev', ArrowDown: 'frame-next', Escape: 'close' };
+        if (controls[event.key]) { event.preventDefault(); get(controls[event.key]).click(); }
+    });
+    return {
+        open() {
+            if (!root.hidden) return;
+            focusBefore = document.activeElement;
+            if (!root.isConnected) document.body.append(root);
+            root.hidden = false;
+            generation++;
+            const nextContext = getContext();
+            const retained = context?.identity === nextContext.identity ? history[cursor]?.code : null;
+            if (context?.identity !== nextContext.identity) {
+                history.length = 0;
+                cursor = -1;
+            }
+            context = nextContext;
+            get('context').textContent = context.title;
+            get('boards').hidden = context.pageOnly;
+            get('boards').disabled = boardBusy;
+            refreshBatch(retained);
+            get('close').focus({ preventScroll: true });
+        },
+        close,
+    };
+}

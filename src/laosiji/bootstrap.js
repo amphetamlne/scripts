@@ -1,0 +1,452 @@
+// ==UserScript==
+// @name         JAV老司机-新
+// @namespace    https://github.com/amphetamlne/scripts
+// @version      3.5.23
+// @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
+// @author       ZiPenOk
+// @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
+// @match        https://www.javlibrary.com/*
+// @match        https://www.javbus.com/*
+// @match        https://javdb.com/*
+// @match        https://ltxlib.dpdns.org/*
+// @match        https://javxy.cc.cd/trailer-player*
+// @match        https://115.com/*
+// @match        https://www.115.com/*
+// @match        https://115vod.com/*
+// @match        https://sukebei.nyaa.si/*
+// @match        https://sehuatang.net/*
+// @match        https://supjav.com/*
+// @match        https://*.supremejav.com/supjav.php*
+// @match        https://*.fc2stream.tv/*
+// @match        https://*.evsishere.xyz/*
+// @match        https://*.vvaassjjav.xyz/*
+// @match        https://*.streamtape.com/*
+// @match        https://*.teresapoliticallearn.com/*
+// @match        https://*.voe.sx/*
+// @match        https://*.voe-network.net/*
+// @match        https://*.luminscdn.xyz/*
+// @match        https://*.turbovidhls.com/*
+// @match        https://*.emturbovid.com/*
+// @match        https://javrate.com/*
+// @match        https://www.javrate.com/*
+// @match        https://hjd2048.com/2048/*
+// @match        https://169bbs.com/*
+// @match        https://jable.tv/*
+// @match        https://www.jable.tv/*
+// @match        https://123av.com/*
+// @match        https://www.123av.com/*
+// @match        https://sadie-shop.site/e/*
+// @match        https://javday.app/*
+// @match        https://www.javday.app/*
+// @match        https://fc2cmadb.com/*
+// @match        https://missav123.com/*
+// @include      /^[^:]*?:\/\/(?:[^/]+\.)?(?:javlibrary\.com|javlib\.com|r86m\.com|s87n\.com|f101w\.com|c99i\.com|y94i\.com|e100k\.com)\/.*?$/
+// @include      /^[^:]*?:\/\/(?:[^/]+\.)?(?:javbus\.com|dmmsee\.casa|busfan\.casa|busdmm\.casa)\/.*?$/
+// @include      /^[^:]*?:\/\/(?:[^/]+\.)?javdb\d*\.com\/.*?$/
+// @include      /^[^:]*?:\/\/(?:[^/]+\.)?(?:[^/]*169bbs[^/]*\.com|169bbs\.(?:net|org))\/.*?$/
+// @include      /^[^:]*?:\/\/(?:[^/]+\.)?sehuatang\.(?:net|org|com)\/.*?$/
+// @include      /^[^:]*?:\/\/(?:www\.)?(?:missav|njavtv)\.[^/]*?\/.*?$/
+// @include      /^[^:]*?:\/\/emby\.[^/]*?\/web\/index\.html.*?$/
+// @include      /^[^:]*?:\/\/10\.[^/]*?:[^/]*?\/web\/index\.html.*?$/
+// @run-at       document-start
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
+// @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
+// @grant        GM_setClipboard
+// @grant        GM_registerMenuCommand
+// @grant        GM_download
+// @grant        GM_openInTab
+// @grant        unsafeWindow
+// @require      https://cdn.jsdelivr.net/npm/hls.js@1.7.2/dist/hls.min.js
+// @connect      ltxlib.dpdns.org
+// @connect      so.starcs.top
+// @connect      *
+// @license      GPL-3.0
+// @homepageURL  https://github.com/ZiPenOk/scripts
+// @supportURL   https://github.com/ZiPenOk/scripts/issues
+// @downloadURL  https://github.com/ZiPenOk/scripts/raw/refs/heads/main/laosiji-new.js
+// @updateURL    https://github.com/ZiPenOk/scripts/raw/refs/heads/main/laosiji-new.js
+
+// ==/UserScript==
+"use strict";
+
+function laosijiSupjavEmbedKind(url) {
+    if (url.protocol !== 'https:') return '';
+    if (/(?:^|\.)supremejav\.com$/.test(url.hostname) && url.pathname === '/supjav.php') return 'relay';
+    if (/(?:^|\.)(?:fc2stream\.tv|evsishere\.xyz|vvaassjjav\.xyz|streamtape\.com|teresapoliticallearn\.com|voe\.sx|voe-network\.net|luminscdn\.xyz|turbovidhls\.com|emturbovid\.com)$/.test(url.hostname)) return 'player';
+    return '';
+}
+
+function laosijiSubtitleEmbedKind(url) {
+    if (url.origin === 'https://sadie-shop.site' && /^\/e\/[^/]+\/?$/.test(url.pathname)) return '123av-player';
+    return laosijiSupjavEmbedKind(url);
+}
+
+function laosiji115PlaybackId(url) {
+    const official = url.origin === 'https://115vod.com';
+    const master = /^(?:www\.)?115\.com$/.test(url.hostname)
+        && url.pathname.startsWith('/web/lixian/master/video/');
+    if (!official && !master) return '';
+    const id = url.searchParams.get(official ? 'pickcode' : 'pick_code');
+    return /^[a-z0-9]{1,64}$/i.test(id || '') ? id : '';
+}
+
+function laosijiPlaybackSite(url) {
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    if (/^(?:missav123\.com|(?:missav|njavtv)\.[^.]+)$/.test(host)) return 'missav';
+    return { '123av.com': '123av', 'jable.tv': 'jable', 'supjav.com': 'supjav',
+        'javrate.com': 'javrate', 'javday.app': 'javday' }[host] || '';
+}
+
+function laosijiPlaybackPathCode(url) {
+    const routes = {
+        missav: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?([^/]+)\/?$/i,
+        '123av': /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?v\/([^/]+)\/?$/i,
+        jable: /^\/videos\/([^/]+)\/?$/i,
+        javrate: /^\/movie\/detail\/([^/]+)\/?$/i,
+        javday: /^\/(?:index\.php\/)?videos\/([^/]+)\/?$/i,
+    };
+    const site = laosijiPlaybackSite(url);
+    const slug = url.pathname.match(routes[site] || /$^/)?.[1];
+    if (!slug) return '';
+    let number;
+    try { number = decodeURIComponent(slug).toUpperCase(); } catch { return ''; }
+    number = number.replace(/[-_](?:UNCENSORED(?:[-_]LEAK(?:ED)?)?|CENSORED|LEAKED|CHINESE[-_]SUBTITLE|CHINESE[-_]SUBTITLES|SUBTITLE|SUBTITLES|ENG[-_]SUB|ZH[-_]SUB)$/i, '');
+    const fc2 = number.match(/^FC2[-_]?(?:PPV[-_]?)?(\d{6,9})$/);
+    if (fc2) return `FC2-PPV-${fc2[1]}`;
+    if (site === 'javrate' && !/[-_]/.test(number)) return '';
+    const standard = number.match(/^([A-Z]{2,12})[-_]?(\d{2,9})(?:[-_](\d{1,5}))?$/);
+    if (standard) return [standard[1], standard[2], standard[3]].filter(Boolean).join('-');
+    return '';
+}
+
+function laosijiWebTheater(site) {
+    if (!site || window.top !== window) return;
+    const enabledKey = `laosijiWebTheater.enabled.${site}`;
+    const sites = {
+        missav: { path: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?[^/]+\/?$/i, roots: '#player, #video-player, .plyr, .video-wrapper, .video-container' },
+        '123av': { path: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?v\/[^/]+\/?$/i, roots: '.watch__main .player, .watch__main .player__frame' },
+        jable: { path: /^\/videos\/[^/]+\/?$/i, roots: '#player, #video-player, .fp-player, .flowplayer, .video-holder, .video-player' },
+        supjav: { path: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?\d+\.html$/i, roots: '.video-wrap #dz_video, #dz_video' },
+        javrate: { path: /^\/movie\/detail\/[^/]+\/?$/i, roots: 'iframe[src*="/player/v2"], #player, #video-player, .video-player' },
+        javday: { path: /^\/(?:index\.php\/)?videos\/[^/]+\/?$/i, roots: '#J_prismPlayer, #video-section .J_prismPlayer' },
+    };
+    const adapter = sites[site];
+    if (!adapter) return;
+    const native = '.plyr, .dplayer, .jwplayer, .video-js, .art-video-player, .prism-player, .flowplayer';
+    const rootAttr = 'data-laosiji-web-theater';
+    const siteAttr = 'data-laosiji-web-theater-active';
+    const lineAttr = 'data-laosiji-web-theater-lines';
+    const ancestorAttr = 'data-laosiji-web-theater-unclip';
+    const chromeAttr = 'data-laosiji-web-theater-hide-chrome';
+    const clipAttr = 'data-laosiji-web-theater-remove-clip';
+    const subtitleHost = '[data-laosiji-subtitle-host]';
+    const unclip = new Set();
+    const clipped = new Set();
+    const headers = new Set();
+    let activePlayer;
+    let lineList;
+    let visible = false;
+    let page = '';
+    let desired = true;
+    let queued = false;
+    let previousFocus;
+
+    function start() {
+        const style = document.createElement('style');
+        style.id = 'laosiji-web-theater-style';
+        style.textContent = `
+            html[${siteAttr}],html[${siteAttr}] body{overflow:hidden!important;overscroll-behavior:none}
+            [${ancestorAttr}]{transform:none!important;translate:none!important;rotate:none!important;scale:none!important;
+                perspective:none!important;filter:none!important;backdrop-filter:none!important;will-change:auto!important;
+                contain:none!important;content-visibility:visible!important}
+            [${chromeAttr}]{visibility:hidden!important;pointer-events:none!important}
+            [${clipAttr}]{overflow:visible!important;clip:auto!important;clip-path:none!important;mask:none!important;
+                isolation:auto!important;z-index:auto!important;opacity:1!important;mix-blend-mode:normal!important}
+            [${rootAttr}]{position:fixed!important;inset:0!important;z-index:10000000!important;box-sizing:border-box!important;
+                display:block!important;width:100vw!important;height:100vh!important;height:100dvh!important;
+                min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;
+                margin:0!important;padding:0!important;aspect-ratio:auto!important;transform:none!important;
+                translate:none!important;rotate:none!important;scale:none!important;
+                border-radius:0!important;background:#000!important;overflow:hidden!important}
+            [${rootAttr}] :is(.player__frame,.plyr__video-wrapper,.plyr__video-embed,.dplayer-video-wrap,.jw-media,.vjs-tech,.prism-player,.art-video-player,.art-video-wrap){
+                width:100%!important;height:100%!important;max-height:none!important;aspect-ratio:auto!important}
+            [${rootAttr}] .plyr__video-embed{padding:0!important}
+            video[${rootAttr}],[${rootAttr}] video{max-width:100%!important;max-height:100%!important;
+                object-fit:contain!important;background:#000!important}
+            [${rootAttr}] video,[${rootAttr}] iframe{width:100%!important;height:100%!important}
+            [${rootAttr}]:popover-open{border:0!important}
+            [${rootAttr}]:popover-open::backdrop{background:#000}
+            #laosiji-web-theater-tools{position:fixed;top:max(8px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));
+                display:flex;gap:6px;z-index:10000030;opacity:.58}
+            #laosiji-web-theater-tools[popover]{bottom:auto;left:auto;margin:0;padding:0;border:0;
+                width:max-content;height:max-content;overflow:visible;background:transparent}
+            #laosiji-web-theater-tools:hover,#laosiji-web-theater-tools:focus-within{opacity:1}
+            #laosiji-web-theater-tools button{min-height:30px;padding:3px 9px;border:1px solid #fff5;border-radius:5px;
+                background:#15171be6;color:white;font:13px/1.4 system-ui,sans-serif;cursor:pointer}
+            #laosiji-web-theater-tools[hidden],#laosiji-web-theater-tools [hidden],
+            html:has(:fullscreen) #laosiji-web-theater-tools{display:none!important}
+            [${lineAttr}]{position:fixed!important;top:48px!important;right:max(10px,env(safe-area-inset-right))!important;
+                z-index:10000025!important;width:max-content!important;max-width:calc(100vw - 20px)!important;
+                max-height:60vh!important;overflow:auto!important;padding:8px!important;background:#15171bf2!important;
+                border:1px solid #fff5!important;border-radius:6px!important}
+            html:has(:fullscreen) [${lineAttr}]{display:none!important}
+        `;
+        (document.head || document.documentElement).append(style);
+        const tools = document.createElement('div');
+        tools.id = 'laosiji-web-theater-tools';
+        tools.hidden = true;
+        const mode = document.createElement('button');
+        mode.type = 'button';
+        const lines = document.createElement('button');
+        lines.type = 'button';
+        lines.textContent = '线路';
+        lines.setAttribute('aria-expanded', 'false');
+        lines.hidden = true;
+        tools.append(lines, mode);
+        document.body.append(tools);
+        const topLayer = new Set();
+
+        function removeLayer(element) {
+            if (!topLayer.delete(element)) return;
+            if (element.matches(':popover-open')) element.hidePopover();
+            element.removeAttribute('popover');
+        }
+
+        function showLayer(element) {
+            if (!element?.isConnected || !element.showPopover) return false;
+            if (topLayer.has(element) && element.matches(':popover-open')) return true;
+            if (element.hasAttribute('popover') && !topLayer.has(element)) return false;
+            element.setAttribute('popover', 'manual');
+            topLayer.add(element);
+            try {
+                element.showPopover();
+                if (element.matches(':popover-open')) return true;
+            } catch {}
+            removeLayer(element);
+            return false;
+        }
+
+        function syncJavRateLayers(player) {
+            if (site !== 'javrate') return false;
+            if (player !== activePlayer || !player) {
+                for (const element of topLayer) removeLayer(element);
+            }
+            if (!player) return false;
+            const fullscreen = document.fullscreenElement;
+            if (fullscreen) return topLayer.has(player);
+            const captionHost = document.querySelector(`${subtitleHost}:not([hidden])`);
+            for (const element of topLayer) {
+                if (element !== player && element !== tools && element !== captionHost) removeLayer(element);
+            }
+            if (!showLayer(player)) return false;
+            showLayer(tools);
+            showLayer(captionHost);
+            return true;
+        }
+
+        function showLines(show) {
+            if (lineList) lineList.toggleAttribute(lineAttr, show);
+            lines.setAttribute('aria-expanded', String(Boolean(show && lineList)));
+        }
+
+        function updateView(player, wanted) {
+            const next = Boolean(player && wanted);
+            if (activePlayer && (activePlayer !== player || !next)) activePlayer.removeAttribute(rootAttr);
+            if (next && !visible) previousFocus = document.activeElement;
+            if (next) player.setAttribute(rootAttr, '');
+            tools.hidden = !player;
+            const raised = syncJavRateLayers(next ? player : undefined);
+            if (next !== visible || activePlayer !== player) {
+                for (const ancestor of unclip) ancestor.removeAttribute(ancestorAttr);
+                for (const ancestor of clipped) ancestor.removeAttribute(clipAttr);
+                unclip.clear();
+                clipped.clear();
+                for (let ancestor = next && !raised ? player.parentElement : null; ancestor; ancestor = ancestor.parentElement) {
+                    const css = getComputedStyle(ancestor);
+                    if (site === 'javrate' && ancestor !== document.body && ancestor !== document.documentElement) {
+                        ancestor.setAttribute(clipAttr, '');
+                        clipped.add(ancestor);
+                    }
+                    const createsBoundary = ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter']
+                        .some(property => !['', 'none'].includes(css.getPropertyValue(property)));
+                    if (!createsBoundary && css.contain === 'none' && css.willChange === 'auto' && css.contentVisibility === 'visible') continue;
+                    ancestor.setAttribute(ancestorAttr, '');
+                    unclip.add(ancestor);
+                }
+            }
+            if (visible && !next) {
+                showLines(false);
+                if (previousFocus?.isConnected && tools.contains(document.activeElement)) previousFocus.focus({ preventScroll: true });
+            }
+            if (site === 'missav' || site === 'javrate') {
+                for (const chrome of headers) {
+                    if (!next || raised || chrome.contains(player)) {
+                        chrome.removeAttribute(chromeAttr);
+                        headers.delete(chrome);
+                    }
+                }
+                if (next && !raised) {
+                    for (const chrome of document.querySelectorAll('header,nav,[role="banner"],[role="navigation"],#navbar,.navbar,.fixed,.sticky')) {
+                        if (headers.has(chrome) || chrome.contains(player) || player.contains(chrome) || tools.contains(chrome)) continue;
+                        const bounds = chrome.getBoundingClientRect();
+                        if (bounds.width < Math.min(innerWidth * 0.55, 420) || bounds.height < 20 || bounds.height > 160 || bounds.top > 65 || bounds.bottom < 5) continue;
+                        if (!chrome.matches('header,nav,[role="banner"],[role="navigation"],#navbar,.navbar')
+                            && !['fixed', 'sticky'].includes(getComputedStyle(chrome).position)) continue;
+                        chrome.setAttribute(chromeAttr, '');
+                        headers.add(chrome);
+                    }
+                }
+            }
+            activePlayer = player;
+            visible = next;
+            document.documentElement.toggleAttribute(siteAttr, next);
+            lines.hidden = !next || !lineList;
+            mode.textContent = next ? '退出网页全屏' : '网页全屏';
+            mode.setAttribute('aria-pressed', String(next));
+        }
+
+        function isVideoPage() {
+            if (!adapter.path.test(location.pathname)) return false;
+            if (site !== 'missav') return true;
+            const part = location.pathname.split('/').filter(Boolean).at(-1);
+            return Boolean(part && (laosijiPlaybackPathCode(location) || /\d/.test(part)));
+        }
+
+        function pickPlayer() {
+            if (site === 'javday') {
+                const prism = document.querySelector(adapter.roots);
+                return prism && prism.getBoundingClientRect().width > 0 && getComputedStyle(prism).visibility === 'visible' ? prism : null;
+            }
+            if (site === 'javrate') {
+                const frame = [...document.querySelectorAll('iframe[src*="/player/v2"]')].find(item => {
+                    const url = new URL(item.src);
+                    return url.origin === location.origin && /^\/player\/v2\/?$/.test(url.pathname) && item.getBoundingClientRect().width > 0;
+                });
+                if (frame) return frame;
+            }
+            const size = node => {
+                if (!node || node.closest('[hidden], .trailer-overlay, .laosiji-full-video-player, #laosiji-recommendation-cockpit')) return 0;
+                const rect = node.getBoundingClientRect();
+                const visibility = getComputedStyle(node).visibility;
+                return rect.width >= 150 && rect.height >= 70 && visibility === 'visible' ? rect.width * rect.height : 0;
+            };
+            const known = [...document.querySelectorAll(adapter.roots)];
+            const usable = known.filter(node => size(node) && (site === 'supjav' || site === '123av'
+                || node.matches(native) || node.querySelector('video, iframe[src]')));
+            if (usable.includes(activePlayer)) return activePlayer;
+            if (usable.length) return usable.sort((a, b) => size(b) - size(a))[0];
+            const individual = [...document.querySelectorAll('video, main iframe[allowfullscreen][src], article iframe[allowfullscreen][src]')];
+            if (individual.includes(activePlayer) && size(activePlayer)) return activePlayer;
+            const largest = individual.filter(size).sort((a, b) => size(b) - size(a))[0];
+            return largest?.closest(native) || largest;
+        }
+
+        function reconcile() {
+            queued = false;
+            const route = location.pathname;
+            if (page !== route) {
+                page = route;
+                desired = GM_getValue(enabledKey, true);
+                showLines(false);
+            }
+            if (!isVideoPage()) { updateView(undefined, false); return; }
+            const availableLines = site === 'supjav' ? document.querySelector('.video-wrap .btns') : null;
+            if (lineList !== availableLines) {
+                showLines(false);
+                lineList = availableLines;
+            }
+            updateView(pickPlayer(), desired);
+        }
+
+        function refresh() {
+            if (queued) return;
+            queued = true;
+            requestAnimationFrame(reconcile);
+        }
+
+        mode.onclick = () => {
+            desired = !visible;
+            updateView(activePlayer, desired);
+        };
+        lines.onclick = () => showLines(!lineList?.hasAttribute(lineAttr));
+        document.addEventListener('keydown', event => {
+            if (!visible || event.defaultPrevented || event.key !== 'Escape' || document.fullscreenElement
+                || document.querySelector('#jav-dialog-open-root, .jav-subtitle-overlay, .jav-subtitle-preview-overlay, .trailer-overlay')
+                || event.composedPath()[0]?.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+            if (lineList?.hasAttribute(lineAttr)) { showLines(false); return; }
+            desired = false;
+            updateView(activePlayer, false);
+        });
+        GM_registerMenuCommand(`自动网页全屏（${site}）`, () => {
+            const enabled = !GM_getValue(enabledKey, true);
+            GM_setValue(enabledKey, enabled);
+            desired = enabled;
+            refresh();
+        });
+        new MutationObserver(records => {
+            if (records.some(record => record.target !== tools && !tools.contains(record.target))) refresh();
+        }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'hidden'] });
+        document.addEventListener('loadedmetadata', refresh, true);
+        document.addEventListener('load', refresh, true);
+        if (site === 'javrate') document.addEventListener('fullscreenchange', refresh);
+        window.addEventListener('resize', refresh);
+        window.addEventListener('popstate', refresh);
+        window.navigation?.addEventListener('currententrychange', refresh);
+        reconcile();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+    else start();
+}
+
+laosijiWebTheater(laosijiPlaybackSite(location));
+
+function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load }) {
+    const inFlight = new Map();
+    let queue = Promise.resolve();
+    let lastStart = 0;
+    const ttl = 12 * 3600000;
+    async function resolve(code) {
+        const quick = sessionRead(code);
+        if (quick) return { url: quick, source: null };
+        const key = `thumb_preview_v1_${code}`;
+        const saved = await read(key);
+        if (saved?.value && saved.cachedAt > Date.now() - (saved.value.url ? ttl : 20 * 60000)) return saved.value;
+        await new Promise(done => setTimeout(done, Math.max(0, 850 - (Date.now() - lastStart))));
+        lastStart = Date.now();
+        for (const source of sources()) {
+            const url = await load(source, code);
+            if (url) {
+                const result = { url, source };
+                sessionWrite(code, url);
+                await write(key, result);
+                return result;
+            }
+        }
+        const missing = { url: '', source: null };
+        await write(key, missing);
+        return missing;
+    }
+    return code => {
+        const id = String(code || '').trim().toUpperCase();
+        if (!id) return Promise.resolve({ url: '', source: null });
+        const quick = sessionRead(id);
+        if (quick) return Promise.resolve({ url: quick, source: null });
+        if (inFlight.has(id)) return inFlight.get(id);
+        const cached = read(`thumb_preview_v1_${id}`).then(saved =>
+            saved?.value && saved.cachedAt > Date.now() - (saved.value.url ? ttl : 20 * 60000) ? saved.value : null);
+        const task = cached.then(result => {
+            if (result) return result;
+            const request = queue.then(() => resolve(id));
+            queue = request.catch(() => null);
+            return request;
+        }).finally(() => inFlight.delete(id));
+        inFlight.set(id, task);
+        return task;
+    };
+}

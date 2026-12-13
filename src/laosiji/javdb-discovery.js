@@ -1,0 +1,921 @@
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, cachedPreview, hideCoverPreview, openDetail }) {
+    const model = laosijiRecommendations;
+    const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
+    if (!model.javdb || window.top !== window) return;
+    const home = !detail;
+    const homepage = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/?)?$/i.test(location.pathname);
+    const shelf = document.createElement(home ? 'details' : 'section');
+    shelf.id = 'laosiji-recommendations';
+    shelf.innerHTML = `
+        <style>
+            #laosiji-recommendations {margin:0 0 1rem;padding:.25rem 0 0}
+            #laosiji-recommendations summary {cursor:pointer;font-weight:600}
+            #laosiji-recommendations > .laosiji-rec-actions {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:.5rem 0}
+            #laosiji-recommendations .laosiji-rec-action {background:transparent;color:inherit;border-color:#8887}
+            #laosiji-recommendations .laosiji-rec-action:hover {background:#8882;border-color:currentColor}
+            #laosiji-recommendations [data-rec="status"]:not(:empty) {font-size:.8rem;margin:0 0 .5rem}
+            #laosiji-recommendations .laosiji-rec-card {display:flex!important;flex-direction:column}
+            #laosiji-recommendations .laosiji-rec-card > .javdb-card-link {height:auto!important;flex:1 0 auto}
+            #laosiji-recommendations .laosiji-rec-reason {display:block;padding:0 8px;color:inherit;opacity:.72;
+                font-size:12px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            #laosiji-recommendations .laosiji-rec-footer {flex-wrap:wrap;gap:6px}
+            #laosiji-recommendations .laosiji-rec-stars {margin-right:5px;letter-spacing:-1px;
+                background:linear-gradient(90deg,#ffb300 var(--laosiji-rec-rating),#888 var(--laosiji-rec-rating));
+                background-clip:text;color:transparent}
+            #laosiji-recommendations [hidden] {display:none!important}
+            .laosiji-discovery-info, .laosiji-discovery-info nav {display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;min-width:0}
+            .laosiji-discovery-info [aria-current="page"] {font-weight:700;text-decoration:underline}
+            .laosiji-discovery-info nav {font-size:.82rem}
+            .laosiji-detail-tag-preferences, .laosiji-list-preferences, .laosiji-list-tags {
+                display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;
+            }
+            .laosiji-detail-tag-preferences {flex:1 0 100%;margin-top:.35rem}
+            .laosiji-detail-tag-preferences .button {max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere}
+            .laosiji-list-preferences {justify-content:space-between;padding:4px 6px;font-size:.75rem}
+            .laosiji-list-tags {flex:1 1 8em;overflow-wrap:anywhere}
+            .laosiji-list-tag {max-width:100%;padding:0 4px;border:1px solid #8886;border-radius:4px}
+            .laosiji-list-tag.is-preferred, .laosiji-detail-tag-preferences [aria-pressed="true"],
+            .laosiji-list-preferences [aria-pressed="true"] {border-color:currentColor;font-weight:700}
+        </style>
+        ${home ? `<summary>${homepage ? '猜你喜欢' : '从本页为你挑选'}</summary>` : '<strong>相似作品</strong>'}
+        <div class="laosiji-rec-actions">
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="enable"></button>
+            <a class="button is-small laosiji-rec-action" data-rec="discover" href="#laosiji-recommendations">进入推荐页</a>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="cockpit">推荐驾驶舱</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="scope" aria-pressed="true">仅当前页</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="list-preference" hidden>偏好此片单</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="refresh">换一批</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="saved">待看</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="reset">清空推荐记录</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="undo" hidden>撤销</button>
+        </div>
+        <div class="laosiji-discovery-info">
+            <span data-rec="context"></span>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="search" hidden>站内搜索</button>
+            <nav data-rec="sources" aria-label="原生发现入口"></nav>
+        </div>
+        <div data-rec="tag-preferences" class="laosiji-rec-actions" role="group" aria-label="已选推荐类别" hidden></div>
+        <div data-rec="status" role="status"></div>
+        <div class="laosiji-rec-actions" data-rec="actors" aria-label="推荐演员" hidden></div>
+        <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
+    const get = name => shelf.querySelector(`[data-rec="${name}"]`);
+    const cards = get('cards');
+    const networkSeen = new Set();
+    let view = 'recommended';
+    let lastFeedback;
+    let exposed = new Set();
+    let refreshTimer;
+    let pendingSources = 0;
+    let currentCodes = new Set();
+    let excludedBatch = new Set();
+    let available = new Set();
+    let discovery;
+    let sourceIdentity;
+    let dedicated = location.hash === '#laosiji-recommendations';
+    let pageOnly = home && !homepage;
+    let previousCards = '';
+    let stable = false;
+    let pageContext;
+    let cockpit;
+    const visibleCards = new Map();
+    const exposureObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (entry.intersectionRatio >= 0.5) visibleCards.set(entry.target, performance.now());
+            else visibleCards.delete(entry.target);
+        }
+    }, { threshold: 0.5 });
+    const library = () => resource.getState('javdb');
+    const isBlocked = work => Boolean(work && resource.isWorkBlacklisted(work, library()));
+
+    function workUrl(value, base) {
+        const href = model.absoluteUrl(value, base);
+        if (!href) return '';
+        const url = new URL(href);
+        return /^(?:www\.)?javdb\d*\.com$/i.test(url.hostname) && /^\/v\/[^/]+\/?$/.test(url.pathname)
+            ? new URL(url.pathname, location.origin).href : '';
+    }
+
+    function readCard(card, base, metadata = {}) {
+        const url = workUrl(card.querySelector('a[href*="/v/"]')?.getAttribute('href'), base);
+        const code = model.workCode(getCode(card));
+        if (!url || !code) return null;
+        const titleNode = card.querySelector('.javdb-card-headline, .video-title, .javdb-card-title');
+        const title = model.clean(titleNode?.querySelector('.javdb-card-title-text')?.textContent || titleNode?.textContent);
+        const image = card.querySelector('.cover img, img');
+        return {
+            ...metadata, tags: model.categoryNames([...(metadata.tags || []), ...model.categories(card).map(anchor => anchor.textContent)]),
+            code, url, title: title.toUpperCase().startsWith(code) ? title.slice(code.length).trim() : title,
+            cover: model.absoluteUrl(image?.dataset.src || image?.getAttribute('src'), base),
+            ...readQuality(card),
+        };
+    }
+
+    function readListContext() {
+        const [, group, id] = location.pathname.split('/');
+        const current = { code: '' };
+        const name = model.clean(document.querySelector('.actor-section-name, .actor-name, h1, .title.is-4')?.textContent);
+        if (group === 'lists' && /^[A-Za-z0-9_-]+$/.test(id || '') && name) {
+            current.list = { id, title: name };
+        }
+        if (group === 'actors' && id) {
+            current.actorIds = [id];
+            if (name) {
+                current.actorNames = [name];
+                current.actorLabels = { [id]: name };
+            }
+        }
+        if (group === 'series' && id && name) current.series = name;
+        if (group === 'makers' && id && name) current.maker = name;
+        if (group === 'tags') {
+            const filters = new URLSearchParams(location.search);
+            current.tags = model.names([...document.querySelectorAll('a[href*="/tags?"]')]
+                .filter(anchor => {
+                    const params = new URL(anchor.href).searchParams;
+                    return anchor.matches('.is-active, .active, .is-selected, .selected, .tag.is-info, [aria-current="true"], [aria-pressed="true"], .is-active > a')
+                        && [...params].some(([key, value]) => /^c\d+$/.test(key) && value && filters.get(key) === value);
+                }).map(anchor => anchor.textContent).filter(value => !/^全[部选選]$/.test(value.trim())));
+        }
+        return current;
+    }
+
+    function syncListPreference(current, epoch) {
+        const button = get('list-preference');
+        const list = current?.list;
+        button.hidden = !list;
+        if (!list) return;
+        const key = model.dataKey(epoch, 'list', list.id);
+        const previous = GM_getValue(key, null);
+        const siteFavorite = [...document.querySelectorAll('button, a.button, input[type="submit"]')]
+            .some(node => !shelf.contains(node) && node.getClientRects().length
+                && /^(?:取消收[藏蔵]|取消珍[藏蔵]|unfavou?rite|remove from favou?rites)$/i
+                    .test(model.clean(node.textContent || node.value || node.getAttribute('aria-label'))));
+        const preferred = previous?.manual ? previous.preferred : siteFavorite;
+        if (!previous?.manual && (preferred || previous?.preferred) && (previous?.preferred !== preferred || previous?.title !== list.title)) {
+            GM_setValue(key, { code: list.id, title: list.title, preferred, updatedAt: Date.now() });
+        }
+        button.setAttribute('aria-pressed', String(preferred));
+        button.textContent = preferred ? '已偏好此片单' : '偏好此片单';
+        button.onclick = () => {
+            if (model.config().epoch !== epoch || !model.config().enabled) return;
+            GM_setValue(key, { code: list.id, title: list.title, preferred: !preferred, manual: true, updatedAt: Date.now() });
+            stable = true;
+            render();
+        };
+    }
+
+    function readQuality(element) {
+        const score = readScore(element);
+        const text = element.querySelector('.javdb-card-score, .score, .review-count, .comment-count')?.textContent || '';
+        const count = (value) => Number((value || '').replace(/[,，]/g, '')) || undefined;
+        const votes = score.votes || count(text.match(/([\d,，]+)\s*(?:人\s*(?:评价|評價|評分|评分)|ratings?)/i)?.[1]);
+        const reviewText = element.querySelector('.review-count, .comment-count')?.textContent || text;
+        const reviews = count(reviewText.match(/([\d,，]+)\s*(?:(?:条|則|则|條)\s*)?(?:评论|評論|短评|短評|reviews?|comments?)/i)?.[1]);
+        return { rating: score.rating >= 0 && score.rating <= 5 ? score.rating : null, votes, reviews };
+    }
+
+    function readDetail(doc, url) {
+        const panel = doc.querySelector('.movie-panel-info, .video-panel');
+        if (!panel) return null;
+        const code = model.workCode(doc === document ? detailCode() : getCode(panel));
+        if (!code) return null;
+        const actors = [...panel.querySelectorAll('a[href*="/actors/"]')];
+        const actorLabels = Object.fromEntries(actors.map(anchor => [
+            anchor.getAttribute('href')?.match(/\/actors\/([^/?#]+)/)?.[1], model.clean(anchor.textContent),
+        ]).filter(([id, name]) => id && name));
+        const genreLinks = model.categories(panel);
+        const title = doc.querySelector('meta[property="og:title"]')?.content || doc.querySelector('.title.is-4, h1, h2.title')?.textContent;
+        return {
+            code, url, title: model.clean(title),
+            cover: model.absoluteUrl(doc.querySelector('meta[property="og:image"]')?.content, url),
+            actorNames: model.names(actors.map(anchor => anchor.textContent)),
+            actorIds: Object.keys(actorLabels),
+            actorLabels,
+            tags: model.names(genreLinks.map(anchor => anchor.textContent)),
+            series: model.clean(panel.querySelector('a[href*="/series/"]')?.textContent),
+            maker: model.clean(panel.querySelector('a[href*="/makers/"]')?.textContent),
+            ...readQuality(panel),
+            genreUrl: model.absoluteUrl(genreLinks[0]?.getAttribute('href'), url),
+        };
+    }
+
+    function favoritesFrom(state, works) {
+        const flags = new Map();
+        for (const item of Object.values(state.works || {})) {
+            const code = model.workCode(item.code);
+            if (!code) continue;
+            const old = works.get(code);
+            const actorNames = model.names([...(item.actorNames || []), ...(item.actorIds || []).map(id => state.actors?.[id]?.name)]);
+            works.set(code, model.mergeWork(old, {
+                code, url: old?.url || workUrl(item.url),
+                title: item.title, cover: model.absoluteUrl(item.cover),
+                actorNames, actorIds: item.actorIds, tags: item.tags, series: item.series, maker: item.maker,
+                actorLabels: Object.fromEntries((item.actorIds || []).filter(id => state.actors?.[id]?.name)
+                    .map(id => [id, state.actors[id].name])),
+            }));
+            flags.set(code, resource.getWorkFlags(item));
+        }
+        return flags;
+    }
+
+    function actorSources(state, favoriteWorks, current) {
+        const actors = Object.values(state.actors || {}).filter(actor => actor.collectionOrder > 0 || actor.isFavorite
+            || actor.flags?.favorite || actor.favorite).sort((a, b) => (a.collectionOrder || Infinity) - (b.collectionOrder || Infinity));
+        const profiles = new Map();
+        for (const work of [current, ...favoriteWorks]) {
+            for (const [index, id] of (work?.actorIds || []).entries()) {
+                if (!profiles.has(id)) profiles.set(id, { starId: id, name: work.actorNames?.[index] || '' });
+            }
+        }
+        for (const actor of actors) if (actor.starId) profiles.set(actor.starId, actor);
+        return { actors, sources: [...profiles.values()].slice(0, 2) };
+    }
+
+    async function loadSource(href, epoch, consume) {
+        href = model.absoluteUrl(href);
+        if (!href || new URL(href).origin !== location.origin || networkSeen.has(href) || networkSeen.size >= 9) return;
+        networkSeen.add(href);
+        pendingSources++;
+        try {
+            const response = await fetch(href, { credentials: 'same-origin', signal: AbortSignal.timeout(7000) });
+            if (!response.ok || new URL(response.url).origin !== location.origin) return;
+            if (!/^(?:text\/html|application\/xhtml\+xml)/i.test(response.headers.get('Content-Type') || '')) return;
+            const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+            if (model.config().epoch !== epoch || !model.config().enabled) return;
+            const works = consume(doc);
+            model.rememberWorks(works, epoch);
+        } catch {
+            // The visible listing and local library remain available when enrichment fails.
+        } finally {
+            pendingSources--;
+            scheduleRefresh();
+        }
+    }
+
+    function writeFeedback(work, action) {
+        const { enabled, epoch } = model.config();
+        if (!enabled) return false;
+        const saving = action === 'save' || action === null;
+        const key = model.dataKey(epoch, saving ? 'saved' : 'feedback', work.code);
+        let previous;
+        try {
+            previous = GM_getValue(key, null);
+            if (action === 'more' && previous?.action === 'more') return true;
+            GM_setValue(key, saving ? { code: work.code, saved: action === 'save', updatedAt: Date.now() }
+                : { code: work.code, action, updatedAt: Date.now() });
+        } catch (error) {
+            if (action === 'more') return false;
+            throw error;
+        }
+        lastFeedback = { key, epoch, previous };
+        if (view === 'recommended') stable = true;
+        render();
+        return true;
+    }
+
+    function renderCard(work, position) {
+        const article = document.createElement('article');
+        article.className = 'item jav-card javdb-grid-card laosiji-rec-card';
+        const link = document.createElement('a');
+        link.className = 'box jav-card-link javdb-card-link';
+        link.href = work.url;
+        const cover = document.createElement('div');
+        cover.className = 'cover jav-card-cover javdb-cover-frame';
+        if (work.cover) {
+            const image = document.createElement('img');
+            image.className = 'jav-card-image javdb-card-image';
+            image.src = work.cover;
+            image.dataset.laosijiLandscapeSrc = work.cover.replace(/\/thumbs\//i, '/covers/');
+            image.alt = '';
+            image.loading = 'lazy';
+            cover.append(image);
+        }
+        const title = document.createElement('div');
+        title.className = 'video-title jav-card-title javdb-card-title';
+        const headline = document.createElement('span');
+        headline.className = 'javdb-card-headline';
+        const code = document.createElement('strong');
+        code.textContent = work.code;
+        headline.append(code, work.title ? ` ${work.title}` : '');
+        title.append(headline);
+        link.append(cover, title);
+        function recordClick() {
+            if (view !== 'recommended') return;
+            stable = true;
+            model.record(work.code, entry => {
+                entry.click = true;
+                entry.rank = position;
+                entry.exploration = Boolean(work.exploration);
+            });
+            const state = model.config();
+            if (state.enabled) GM_setValue(model.dataKey(state.epoch, 'attribution', work.code), {
+                code: work.code, position, updatedAt: Date.now(),
+            });
+        }
+        link.addEventListener('click', recordClick);
+        link.addEventListener('auxclick', event => { if (event.button === 1) recordClick(); });
+        model.cardNavigation.set(link, recordClick);
+        const score = document.createElement('div');
+        score.className = 'javdb-card-score';
+        if (Number.isFinite(work.rating)) {
+            const stars = document.createElement('span');
+            stars.className = 'laosiji-rec-stars';
+            stars.setAttribute('aria-hidden', 'true');
+            stars.style.setProperty('--laosiji-rec-rating', `${work.rating * 20}%`);
+            stars.textContent = '★★★★★';
+            score.append(stars, `${work.rating.toFixed(2)} 分，由${work.votes || 0}人评价`);
+        }
+        if (work.reviews > 0) score.append(`${score.textContent ? ' · ' : ''}${work.reviews} 条评论`);
+        if (score.textContent) link.append(score);
+        if (work.reason) {
+            const reason = document.createElement('small');
+            reason.className = 'laosiji-rec-reason';
+            reason.textContent = work.reason;
+            link.append(reason);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'javdb-card-tools laosiji-rec-footer';
+        if (work.reasons?.length) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = '为什么推荐';
+            const evidence = document.createElement('ul');
+            for (const explanation of work.reasons.slice(0, 5)) {
+                const item = document.createElement('li');
+                item.textContent = explanation;
+                evidence.append(item);
+            }
+            details.append(summary, evidence);
+            article.append(link, details);
+            details.style.cssText = 'padding:0 8px;font-size:12px';
+        } else article.append(link);
+        const alreadySaved = work.saved;
+        const choices = view === 'saved'
+            ? [[null, '移出待看'], ['watched', '已看']]
+            : [[alreadySaved ? null : 'save', alreadySaved ? '已加入待看' : '加入待看'], ['more', '多推类似'], ['dismiss', '不感兴趣']];
+        for (const [action, label] of choices) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'button is-small laosiji-rec-action';
+            button.textContent = label;
+            if (action === 'more') {
+                button.setAttribute('aria-pressed', String(work.moreRequested));
+                button.title = '后续推荐会参考此偏好，当前范围内没有更多合适候选时，列表可能不变。';
+                if (work.moreRequested) button.textContent = '已记录偏好';
+                button.onclick = () => {
+                    if (work.moreRequested) return;
+                    if (!model.features(work).length) {
+                        button.textContent = '缺少推荐特征';
+                        button.title = '这张卡片暂时没有可用于匹配的演员、标签、系列、厂商或番号前缀。';
+                        return;
+                    }
+                    if (!writeFeedback(work, action)) {
+                        button.textContent = '偏好未保存';
+                        button.title = '无法保存推荐偏好，可点击重试。';
+                    }
+                };
+            } else {
+                button.onclick = () => writeFeedback(work, action);
+            }
+            actions.append(button);
+        }
+        article.append(actions);
+        if (model.hasCoverOpening(work.code)) article.append(model.renderCoverRating(work.code));
+        if (view === 'recommended') {
+            article.dataset.code = work.code;
+            article.dataset.rank = String(position);
+            article.dataset.exploration = String(Boolean(work.exploration));
+            exposureObserver.observe(article);
+        }
+        return article;
+    }
+
+    function showActors(displayed, current, state) {
+        const row = get('actors');
+        const options = new Map();
+        for (const work of displayed) {
+            for (const [id, label] of Object.entries(work.actorLabels || {})) {
+                if (current?.actorIds?.includes(id) || state.blacklist?.actors?.[id] || !label) continue;
+                const found = options.get(id) || { id, label, count: 0, shared: 0 };
+                found.count++;
+                if (current?.actorIds?.some(actor => work.actorIds?.includes(actor))) found.shared++;
+                options.set(id, found);
+            }
+        }
+        const actors = [...options.values()].sort((a, b) => b.shared - a.shared || b.count - a.count).slice(0, 5);
+        row.hidden = view !== 'recommended' || !actors.length;
+        row.replaceChildren();
+        if (row.hidden) return;
+        row.append('相关演员');
+        for (const actor of actors) {
+            const link = document.createElement('a');
+            link.className = 'button is-small laosiji-rec-action';
+            link.href = new URL(`/actors/${encodeURIComponent(actor.id)}#laosiji-recommendations`, location.origin).href;
+            link.textContent = `${actor.label} · ${actor.shared ? `共同出演 ${actor.shared} 部` : `推荐中有 ${actor.count} 部`}`;
+            row.append(link);
+        }
+    }
+
+    function toggleCategoryPreference(label) {
+        const { enabled, epoch } = model.config();
+        if (!enabled) return;
+        const code = model.categoryKey(label);
+        if (!code) return;
+        const key = model.dataKey(epoch, 'tag', code);
+        const previous = GM_getValue(key, null);
+        if (previous) GM_deleteValue(key);
+        else GM_setValue(key, { code, label, updatedAt: Date.now() });
+        lastFeedback = { key, epoch, previous };
+        stable = true;
+        render();
+    }
+
+    function syncCategoryControls(preferences, enabled) {
+        const selected = get('tag-preferences');
+        if (selected) {
+            const wanted = [...preferences.values()];
+            selected.hidden = !enabled || !wanted.length;
+            if (enabled) {
+                const signature = JSON.stringify(wanted);
+                if (selected.dataset.signature !== signature) {
+                    const buttons = wanted.map(label => {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'button is-small laosiji-rec-action';
+                        button.textContent = label + ' ×';
+                        button.setAttribute('aria-label', '取消偏好：' + label);
+                        button.onclick = () => {
+                            toggleCategoryPreference(label);
+                            (selected.querySelector('button') || get('undo')).focus();
+                        };
+                        return button;
+                    });
+                    selected.replaceChildren(...buttons);
+                    selected.dataset.signature = signature;
+                }
+            }
+        }
+        if (!detail) return;
+        const panel = document.querySelector('.movie-panel-info, .video-panel');
+        const anchors = model.categories(panel);
+        const row = anchors[0]?.closest('.panel-block, .field, dd') || anchors[0]?.parentElement;
+        if (!row) return;
+        const labels = model.categoryNames(anchors.filter(anchor => row.contains(anchor)).map(anchor => anchor.textContent));
+        const host = row.querySelector('.value') || anchors[0].parentElement || row;
+        let group = host.querySelector('.laosiji-detail-tag-preferences');
+        if (!group) {
+            group = document.createElement('span');
+            group.className = 'laosiji-detail-tag-preferences';
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', '推荐类别偏好');
+            host.append(group);
+        }
+        const signature = JSON.stringify(labels);
+        if (group.dataset.signature !== signature) {
+            const heading = document.createElement('span');
+            heading.textContent = '推荐偏好';
+            const buttons = labels.map(label => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button is-small';
+                button.textContent = label;
+                button.onclick = () => toggleCategoryPreference(label);
+                return button;
+            });
+            group.replaceChildren(heading, ...buttons);
+            group.dataset.signature = signature;
+        }
+        for (const button of group.querySelectorAll('button')) {
+            const active = preferences.has(model.categoryKey(button.textContent));
+            button.disabled = !enabled;
+            button.title = !enabled ? '请先启用个性化推荐' : active ? '取消此类别的推荐偏好' : '后续多推荐此类别';
+            button.setAttribute('aria-pressed', String(active));
+        }
+    }
+
+    function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled }) {
+        for (const [card, work] of listed) {
+            let footer = card.querySelector('.laosiji-list-preferences');
+            if (!work) {
+                footer?.remove();
+                continue;
+            }
+            if (!footer) {
+                footer = document.createElement('div');
+                footer.className = 'laosiji-list-preferences';
+                const tags = document.createElement('span');
+                tags.className = 'laosiji-list-tags';
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button is-small';
+                footer.append(tags, button);
+                // Place controls beside the detail link so activating them cannot open it.
+                card.append(footer);
+            }
+            const tags = footer.firstElementChild;
+            const known = model.categoryNames([...work.tags, ...(works.get(work.code)?.tags || [])]);
+            const preferred = label => preferences.has(model.categoryKey(label));
+            const visible = [...known.filter(preferred), ...known.filter(label => !preferred(label))].slice(0, 3);
+            const signature = JSON.stringify(visible.map(label => [label, preferred(label)]));
+            if (tags.dataset.signature !== signature) {
+                const items = visible.map(label => {
+                    const item = document.createElement('span');
+                    item.className = 'laosiji-list-tag';
+                    if (preferred(label)) item.classList.add('is-preferred');
+                    item.textContent = label;
+                    item.title = preferred(label) ? '已偏好：' + label : label;
+                    return item;
+                });
+                if (!items.length) {
+                    const hint = document.createElement('span');
+                    hint.textContent = '标签未加载';
+                    items.push(hint);
+                }
+                tags.replaceChildren(...items);
+                tags.dataset.signature = signature;
+            }
+            const button = footer.lastElementChild;
+            const saved = savedCodes.has(work.code);
+            button.disabled = !enabled;
+            button.setAttribute('aria-pressed', String(saved));
+            button.textContent = !enabled ? '待看已暂停' : saved ? '已加入待看' : '加入待看';
+            button.title = !enabled ? '请先启用个性化推荐' : saved ? '移出待看' : '加入推荐区的待看列表';
+            button.onclick = event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (!model.config().enabled) return;
+                try {
+                    // Preserve the work reference even when the recommendation shelf is closed.
+                    if (!saved) model.rememberWorks([work], model.config().epoch);
+                    writeFeedback(work, saved ? null : 'save');
+                } catch {
+                    button.textContent = '待看未保存';
+                }
+            };
+        }
+    }
+
+    function syncDiscovery(descriptor, hasCards) {
+        const status = get('context');
+        status.textContent = descriptor.title + (home && !hasCards ? ' · 原生浏览，未识别到作品卡片' : '');
+        const nav = get('sources');
+        const signature = JSON.stringify([descriptor.section, descriptor.links]);
+        if (nav.dataset.signature !== signature) {
+            const links = descriptor.links.map(({key, label, href}) => {
+                const link = document.createElement('a');
+                link.href = href;
+                link.textContent = label;
+                if (key === descriptor.section) link.setAttribute('aria-current', 'page');
+                return link;
+            });
+            nav.replaceChildren(...links);
+            nav.dataset.signature = signature;
+        }
+        const search = get('search');
+        search.hidden = !descriptor.searchInput?.getClientRects().length;
+        search.onclick = () => {
+            const input = laosijiJavdbContext(document, location).searchInput;
+            if (!input) return;
+            input.focus();
+            input.select?.();
+        };
+    }
+
+    function render() {
+        if (!shelf.isConnected) return;
+        const { enabled, epoch } = model.config();
+        get('enable').textContent = enabled ? '暂停个性化' : '启用个性化推荐';
+        get('refresh').hidden = get('saved').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled;
+        get('discover').textContent = dedicated ? '回到列表视图' : '进入推荐页';
+        get('discover').href = dedicated ? '#' : '#laosiji-recommendations';
+        get('saved').textContent = view === 'saved' ? '返回推荐' : '待看';
+        get('reset').hidden = !enabled && !GM_listValues().some(key => key.startsWith(model.dataPrefix));
+        get('undo').hidden = !enabled || lastFeedback?.epoch !== epoch;
+        exposureObserver.disconnect();
+        visibleCards.clear();
+        discovery = laosijiJavdbContext(document, location);
+        const ordinary = home ? [...(list()?.querySelectorAll(':scope > .item') || [])].filter(card => {
+            if (card.classList.contains('laosiji-rec-card') || card.matches('a')) return false;
+            return discovery.section !== 'other' || card.matches('.jav-card') ||
+                !!card.querySelector('a.box[href*="/v/"], a.javdb-card-link[href*="/v/"]');
+        }) : [];
+        if (home && (discovery.section || discovery.search) && discovery.identity !== sourceIdentity) {
+            pageOnly = true;
+        }
+        sourceIdentity = discovery.identity;
+        get('scope').textContent = pageOnly ? '范围：当前页' : '范围：全部候选';
+        get('scope').setAttribute('aria-pressed', String(pageOnly));
+        if (!enabled) {
+            syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
+            syncCategoryControls(new Map(), false);
+            syncOrdinaryCards({ listed: ordinary.map(card => [card, readCard(card, location.href)]),
+                works: new Map(), savedCodes: new Set(), preferences: new Map(), enabled: false });
+            cards.replaceChildren();
+            get('actors').hidden = true;
+            get('list-preference').hidden = true;
+            previousCards = '';
+            get('status').textContent = '启用后，浏览和观看反馈仅保存在本机，用来调整推荐。';
+            return;
+        }
+        const state = library();
+        const current = home ? readListContext() : readDetail(document, location.href);
+        syncListPreference(current, epoch);
+        const entries = (home ? ordinary : [...document.querySelectorAll('#recommend-container .item')])
+            .map(card => [card, readCard(card, location.href, current && home ? {
+                actorIds: current.actorIds, actorNames: current.actorNames, actorLabels: current.actorLabels,
+                tags: current.tags, series: current.series, maker: current.maker,
+                lists: current.list ? { [current.list.id]: current.list.title } : undefined,
+            } : {})]);
+        const listed = entries.filter(([card]) => !home || card.getClientRects().length > 0)
+            .slice(0, 150).map(([, work]) => work).filter(Boolean);
+        available = new Set(listed.map(work => work.code));
+        syncDiscovery(discovery, available.size > 0);
+        const otherWithoutCards = discovery.section === 'other' && !available.size;
+        const nativeOnly = home && (otherWithoutCards || (!available.size && pageOnly && !!(discovery.section || discovery.search)));
+        get('scope').hidden = otherWithoutCards;
+        get('cockpit').hidden = get('refresh').hidden = nativeOnly;
+        if (!home || shelf.open) model.rememberWorks(current?.code ? [...listed, current] : listed, epoch);
+        const data = model.collectData(epoch);
+        const savedByCode = new Map(data.feedback.filter(item => item.action === 'save')
+            .map(item => [item.code, { ...item, saved: true }]));
+        for (const item of data.saved) savedByCode.set(item.code, item);
+        data.feedback = data.feedback.filter(item => item.action !== 'save');
+        data.saved = [...savedByCode.values()].filter(item => item.saved);
+        const works = new Map(data.work.map(work => [work.code, work]));
+        const flags = favoritesFrom(state, works);
+        const savedCodes = new Set(data.saved.map(item => item.code));
+        const preferences = new Map(data.tag.map(item => [model.categoryKey(item.code), item.label]));
+        syncCategoryControls(preferences, true);
+        syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true });
+        if (home && !shelf.open) return;
+        if (nativeOnly && view === 'recommended') {
+            cards.replaceChildren();
+            get('actors').hidden = true;
+            get('status').textContent = '此页保留原生浏览与筛选。';
+            previousCards = '';
+            currentCodes = new Set();
+            return;
+        }
+        const liked = [...flags].filter(([, flags]) => flags.favorite && !flags.blocked).map(([code]) => works.get(code));
+        const { actors, sources } = actorSources(state, liked, current);
+        const favoriteFeatures = actors.flatMap(actor => model.names([actor.name, actor.starId])).map(name => `actor:${name.toLowerCase()}`);
+        const seeds = [...liked].filter(work => work?.url && !work.actorIds?.length).slice(0, 2);
+        for (const seed of seeds) {
+            loadSource(seed.url, epoch, doc => {
+                const work = readDetail(doc, seed.url);
+                return work?.code === seed.code ? [work] : [];
+            });
+        }
+        if (home && !homepage && pageOnly) {
+            const visible = listed.filter(work => !isBlocked(works.get(work.code)) && !flags.get(work.code)?.watched
+                && !works.get(work.code)?.actorIds?.length && !works.get(work.code)?.tags?.length);
+            const targets = [...new Set([visible[0], visible[1], visible[3],
+                [...visible].sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.votes || 0) - (a.votes || 0))[0]])];
+            for (const target of targets.filter(Boolean)) {
+                loadSource(target.url, epoch, doc => {
+                    const work = readDetail(doc, target.url);
+                    return work?.code === target.code ? [work] : [];
+                });
+            }
+        }
+        for (const actor of sources) {
+            const href = resource.getSourceAdapter('javdb')?.getActorUrl?.(actor.starId);
+            loadSource(href, epoch, doc => [...(list(doc)?.querySelectorAll(':scope > .item') || [])].slice(0, 36)
+                .map(card => readCard(card, href, { actorNames: model.names([actor.name]), actorIds: [actor.starId],
+                    actorLabels: actor.name ? { [actor.starId]: actor.name } : {} })).filter(Boolean));
+        }
+        const genreSeed = [current, ...liked].find(item => item?.genreUrl);
+        if (genreSeed) loadSource(genreSeed.genreUrl, epoch, doc => [...(list(doc)?.querySelectorAll(':scope > .item') || [])]
+            .slice(0, 36).map(card => readCard(card, genreSeed.genreUrl, { tags: genreSeed.tags.slice(0, 1) })).filter(Boolean));
+        let displayed;
+        if (view === 'saved') {
+            displayed = data.saved.sort((a, b) => b.updatedAt - a.updatedAt)
+                .map(item => works.get(item.code)).filter(work => work?.url && !isBlocked(work));
+        } else {
+            if (current?.code) flags.set(current.code, { ...flags.get(current.code), watched: true });
+            const limit = dedicated ? 24 : !homepage && home ? 5 : 10;
+            const candidates = pageOnly ? new Map([...works].map(([code, work]) =>
+                [code, available.has(code) ? work : { ...work, url: '' }])) : works;
+            displayed = model.rank(candidates, flags, favoriteFeatures, { ...data, excluded: excludedBatch, current, limit }, isBlocked);
+            if (excludedBatch.size && !displayed.length) {
+                excludedBatch.clear();
+                displayed = model.rank(candidates, flags, favoriteFeatures, { ...data, current, limit }, isBlocked);
+            }
+            if (stable) {
+                const prior = [...cards.children].map(card => card._laosijiRecommendation).filter(Boolean);
+                const blocked = new Set(data.feedback.filter(item => ['dismiss', 'watched'].includes(item.action)).map(item => item.code));
+                const retained = prior.filter(work => candidates.get(work.code)?.url && !isBlocked(works.get(work.code))
+                    && !blocked.has(work.code) && !flags.get(work.code)?.watched);
+                const codes = new Set(retained.map(work => work.code));
+                displayed = [...retained, ...displayed.filter(work => !codes.has(work.code))].slice(0, limit);
+            }
+            currentCodes = new Set(displayed.map(work => work.code));
+        }
+        const moreCodes = new Set(data.feedback.filter(item => item.action === 'more').map(item => item.code));
+        displayed = displayed.map(work => ({
+            ...work, saved: savedCodes.has(work.code), moreRequested: moreCodes.has(work.code),
+        }));
+        const identity = JSON.stringify([view, displayed, displayed.filter(work => model.hasCoverOpening(work.code)).map(work => work.code)]);
+        if (previousCards !== identity) {
+            cards.replaceChildren(...displayed.map((work, index) => {
+                const card = renderCard(work, index + 1);
+                card._laosijiRecommendation = work;
+                return card;
+            }));
+            previousCards = identity;
+            showActors(displayed, current, state);
+        } else if (view === 'recommended') {
+            for (const card of cards.children) exposureObserver.observe(card);
+        }
+        const measured = data.event.filter(item => item.exposure).length;
+        const watched = new Set(data.event.filter(item => item.recommended && item.watch >= 60).map(item => item.code)).size;
+        get('status').textContent = displayed.length
+            ? view === 'recommended' && measured ? `已展示 ${measured} 次 · 推荐后有效观看 ${watched} 部` : ''
+            : pendingSources ? '正在找候选作品…' : view === 'saved' ? '待看列表为空' : '暂时没有可推荐的作品';
+    }
+
+    function scheduleRefresh() {
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(render, 180);
+    }
+
+    function sampleInteraction() {
+        const { enabled, epoch } = model.config();
+        const now = performance.now();
+        const foreground = !document.hidden && document.hasFocus();
+        if (pageContext?.epoch !== epoch || !enabled) pageContext = undefined;
+        if (enabled && !home && !pageContext) {
+            const code = model.workCode(detailCode());
+            if (code) {
+                pageContext = { code, epoch, last: now, active: now, pending: 0 };
+                model.record(code, entry => { entry.detail ??= 0; });
+            }
+        }
+        if (pageContext) {
+            const elapsed = (now - pageContext.last) / 1000;
+            if (foreground && now - pageContext.active < 45000 && elapsed < 2.5) pageContext.pending += elapsed;
+            pageContext.last = now;
+            if (pageContext.pending >= 5) flushDetail();
+        }
+        if (!enabled || !foreground || view !== 'recommended') return;
+        for (const [card, since] of visibleCards) {
+            const code = card.dataset.code;
+            if (now - since < 1000 || exposed.has(code)) continue;
+            stable = true;
+            exposed.add(code);
+            model.record(code, entry => {
+                entry.exposure = true;
+                entry.rank = Number(card.dataset.rank);
+                entry.exploration = card.dataset.exploration === 'true';
+            });
+        }
+    }
+
+    function flushDetail() {
+        if (!pageContext?.pending || pageContext.epoch !== model.config().epoch) return;
+        model.record(pageContext.code, entry => { entry.detail = (entry.detail || 0) + pageContext.pending; });
+        pageContext.pending = 0;
+    }
+
+    function attach() {
+        const anchor = home ? list() : document.querySelector('#recommend-container, .movie-panel-info, .video-panel');
+        if (!anchor && home && !shelf.isConnected) {
+            const descriptor = laosijiJavdbContext(document, location);
+            const nativeBody = (descriptor.section || descriptor.search) && document.querySelector('main, .section');
+            if (nativeBody) {
+                nativeBody.prepend(shelf);
+                shelf.open = true;
+                render();
+            }
+            return;
+        }
+        if (anchor && !shelf.isConnected) {
+            if (home || anchor.id === 'recommend-container') anchor.before(shelf);
+            else anchor.after(shelf);
+            applyCardLayout();
+            if (home && model.config().enabled) shelf.open = true;
+            if (detail) {
+                const code = model.workCode(detailCode());
+                if (model.hasCoverOpening(code)) shelf.querySelector('[data-rec="status"]').before(model.renderCoverRating(code));
+            }
+            render();
+            return;
+        }
+        if (anchor) scheduleRefresh();
+    }
+
+    get('enable').onclick = () => {
+        const state = model.config();
+        GM_setValue(model.settingsKey, { ...state, enabled: !state.enabled });
+        if (home) shelf.open = true;
+        render();
+    };
+    const refreshSelection = () => { hideCoverPreview(); stable = false; render(); };
+    get('cockpit').onclick = () => {
+        stable = true;
+        hideCoverPreview();
+        cockpit ||= laosijiRecommendationCockpit({
+            model, list, readCard, resolvePreview, cachedPreview, openDetail, writeFeedback,
+            getContext() {
+                const origin = discovery || laosijiJavdbContext(document, location);
+                return { identity: origin.identity + ':' + pageOnly + ':' + model.config().epoch,
+                    title: origin.title + (pageOnly ? ' · 当前页' : ' · 全部候选'), pageOnly };
+            },
+            onVisible(work) {
+                model.record(work.code, entry => { entry.exposure = true; entry.cockpit = true; });
+            },
+            candidates(excluded) {
+                const data = model.collectData(model.config().epoch);
+                const works = new Map(data.work.map(work => [work.code, work]));
+                const state = library();
+                const flags = favoritesFrom(state, works);
+                const current = home ? readListContext() : readDetail(document, location.href);
+                if (current?.code) flags.set(current.code, { ...flags.get(current.code), watched: true });
+                const favorites = actorSources(state, [], current).actors.flatMap(actor =>
+                    model.names([actor.name, actor.starId]).map(name => `actor:${name.toLowerCase()}`));
+                const inputs = { ...data, current, excluded, limit: 24 };
+                if (pageOnly) {
+                    const scoped = new Map([...works].filter(([code]) => available.has(code)));
+                    return model.rank(scoped, flags, favorites, inputs, isBlocked);
+                }
+                if (data.tag.length) return model.rank(works, flags, favorites, inputs, isBlocked);
+                const isOfficial = work => Object.values(work.charts || {}).some(chart => chart.at > Date.now() - 172800000);
+                const boardWorks = new Map([...works].map(([code, work]) => [code, isOfficial(work) ? work : { ...work, url: '' }]));
+                const official = model.rank(boardWorks, flags, favorites, inputs, isBlocked);
+                return official.length ? official : model.rank(works, flags, favorites, inputs, isBlocked);
+            },
+        });
+        cockpit.open();
+    };
+    get('refresh').onclick = () => { if (view === 'recommended') excludedBatch = new Set(currentCodes); refreshSelection(); };
+    get('saved').onclick = () => { view = view === 'saved' ? 'recommended' : 'saved'; excludedBatch.clear(); refreshSelection(); };
+    get('scope').onclick = () => { pageOnly = !pageOnly; excludedBatch.clear(); refreshSelection(); };
+    window.addEventListener('hashchange', () => {
+        const next = location.hash === '#laosiji-recommendations';
+        if (next === dedicated) return;
+        dedicated = next;
+        if (home) shelf.open = true;
+        excludedBatch.clear();
+        refreshSelection();
+    });
+    get('undo').onclick = () => {
+        if (lastFeedback?.epoch !== model.config().epoch) return;
+        const { key, previous } = lastFeedback;
+        if (previous) GM_setValue(key, previous);
+        else GM_deleteValue(key);
+        lastFeedback = undefined;
+        render();
+    };
+    get('reset').onclick = () => {
+        if (!window.confirm('清空本机推荐的浏览、观看和反馈记录？资源管理中心的收藏和观看状态会保留。')) return;
+        const state = model.config();
+        GM_setValue(model.settingsKey, { ...state, epoch: `${Date.now()}-${model.sessionId}` });
+        for (const key of GM_listValues()) {
+            if (key.startsWith(`${model.dataPrefix}${state.epoch}.`)) GM_deleteValue(key);
+        }
+        networkSeen.clear();
+        exposed = new Set();
+        excludedBatch.clear();
+        render();
+    };
+    shelf.addEventListener('toggle', render);
+    GM_addValueChangeListener(model.settingsKey, () => {
+        if (!model.config().enabled) cockpit?.close();
+        exposed = new Set();
+        scheduleRefresh();
+    });
+    resource.whenReady().then(scheduleRefresh, scheduleRefresh);
+    for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'focus']) {
+        window.addEventListener(event, scheduleRefresh);
+    }
+    for (const event of ['pointerdown', 'keydown', 'scroll']) {
+        window.addEventListener(event, () => { if (pageContext) pageContext.active = performance.now(); }, { passive: true });
+    }
+    document.addEventListener('visibilitychange', () => {
+        flushDetail();
+        if (pageContext) pageContext.last = performance.now();
+        visibleCards.clear();
+        if (!document.hidden) scheduleRefresh();
+    });
+    window.addEventListener('pagehide', flushDetail);
+    if (home) {
+        const recordListClick = event => {
+            if (event.type === 'auxclick' && event.button !== 1 || !model.config().enabled) return;
+            const anchor = event.target.closest?.('a[href*="/v/"]');
+            const card = anchor?.closest('.item');
+            if (!card || !card.parentElement?.matches('.movie-list, .movies, .grid, [data-laosiji-main-list]')) return;
+            const code = model.workCode(getCode(card));
+            model.record(code, entry => { entry.click = true; });
+        };
+        document.addEventListener('click', recordListClick, true);
+        document.addEventListener('auxclick', recordListClick, true);
+    }
+    setInterval(sampleInteraction, 500);
+    new MutationObserver(records => {
+        const relevant = 'div.movie-list, .movies, .grid, #recommend-container, .movie-panel-info, .item';
+        if (records.some(record => !shelf.contains(record.target)
+            && (record.type === 'attributes' ? record.target.matches(relevant)
+                : [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1
+                    && node !== shelf && (node.matches(relevant) || node.querySelector(relevant)))))) attach();
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
+    attach();
+}

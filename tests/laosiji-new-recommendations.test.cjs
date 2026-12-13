@@ -7,81 +7,170 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '..', 'laosiji-new.js'), 'utf8');
 const start = source.indexOf('const laosijiRecommendations = (() => {');
 const cockpit = source.indexOf('function laosijiRecommendationCockpit(', start);
+const contextStart = source.indexOf('function laosijiJavdbContext(', cockpit);
 const shelf = source.indexOf('function laosijiJavdbRecommendations(', cockpit);
 const end = source.indexOf('const laosijiSubtitleOverlay =', shelf);
-assert.ok(start >= 0 && start < cockpit && cockpit < shelf && shelf < end);
-const app = new vm.Script(source.slice(start, cockpit) + source.slice(shelf, end)
-    + '\nlaosijiJavdbRecommendations(deps);', { filename: 'laosiji-new.js (recommendations)' });
+assert.ok(start >= 0 && start < cockpit && cockpit < contextStart && contextStart < shelf && shelf < end);
+const app = new vm.Script(source.slice(start, end)
+    + '\nlaosijiJavdbRecommendations(deps); laosijiRecommendations;', { filename: 'laosiji-new.js (recommendations)' });
 
 class Element {
     constructor(tag) {
         this.tag = tag;
+        this.nodeType = 1;
         this.children = [];
         this.dataset = {};
         this.style = { setProperty() {} };
         this.attributes = new Map();
         this.controls = new Map();
+        this.handlers = new Map();
+        this.className = '';
+        this.classList = {
+            contains: name => this.className.split(' ').includes(name),
+            add: name => { this.className += ' ' + name; },
+            toggle: (name, on) => { if (on) this.className += ' ' + name; },
+        };
     }
-    append(...items) { this.children.push(...items); }
-    replaceChildren(...items) { this.children = items; }
+    append(...items) {
+        for (const item of items) if (item instanceof Element) item.parentElement = this;
+        this.children.push(...items);
+    }
+    replaceChildren(...items) { this.children = []; this.append(...items); }
+    get firstElementChild() { return this.children[0]; }
+    get lastElementChild() { return this.children.at(-1); }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    contains(node) { return node === this || this.children.some(item => item instanceof Element && item.contains(node)); }
+    matches(selector) {
+        return selector.split(',').map(part => part.trim()).some(part => {
+            if (part.startsWith('.')) return this.classList.contains(part.slice(1));
+            if (part === 'a[href*="/tags?"]') return this.tag === 'a' && this.getAttribute('href')?.includes('/tags?');
+            return this.tag === part;
+        });
+    }
+    closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector); }
+    querySelectorAll(selector) {
+        if (selector === ':scope > .item') return this.children.filter(item => item instanceof Element && item.matches('.item'));
+        return this.children.filter(item => item instanceof Element).flatMap(item =>
+            [...(item.matches(selector) ? [item] : []), ...item.querySelectorAll(selector)]);
+    }
+    getClientRects() { return [1]; }
+    focus() { this.focused = true; }
     setAttribute(name, value) { this.attributes.set(name, value); }
-    addEventListener() {}
+    addEventListener(type, listener) { this.handlers.set(type, listener); }
+    click() { if (!this.disabled) this.onclick?.({ target: this, preventDefault() {}, stopPropagation() {} }); }
     querySelector(selector) {
-        const key = selector.match(/^\[data-rec="([^"]+)"\]$/)?.[1];
-        return key ? this.controls.get(key) || null : null;
+        const key = selector.match(/^\[data-(?:rec|cockpit)="([^"]+)"\]$/)?.[1];
+        return key ? this.controls.get(key) || null : this.querySelectorAll(selector)[0] || null;
     }
     set innerHTML(html) {
-        for (const [, key] of html.matchAll(/data-rec="([^"]+)"/g)) this.controls.set(key, new Element('control'));
+        for (const [, key] of html.matchAll(/data-(?:rec|cockpit)="([^"]+)"/g)) this.controls.set(key, new Element('control'));
     }
 }
 
-function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42']) {
+function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     const settings = 'laosijiRecommendations.settings.v1';
     const prefix = 'laosijiRecommendations.data.v1.test.';
-    const values = new Map([[settings, { enabled: true, epoch: 'test' }]]);
+    const values = new Map([[settings, { enabled: options.enabled ?? true, epoch: 'test' }], ...(options.seed || [])]);
     const writes = [];
     let requests = 0;
-    for (const code of [...codes, 'OFFPAGE-42']) {
+    for (const code of options.cache ?? [...codes, 'OFFPAGE-42']) {
         values.set(prefix + 'work.' + code, { code, tags: code === '12345' ? [] : ['sample'], updatedAt: Date.now() });
     }
-    const location = new URL('https://javdb.com/rankings?tag=fc2');
-    const listed = codes.map((code, index) => ({
-        code,
-        querySelector(selector) {
-            return selector.includes('a[href') ? { getAttribute: () => '/v/sample' + index } : null;
-        },
-        getClientRects: () => [1],
-    }));
+    const location = new URL(options.detail ? '/v/synthetic' : (options.route || '/rankings?tag=fc2'), 'https://javdb.com');
     let root;
-    const list = { querySelectorAll: () => listed, before(element) { root = element; root.isConnected = true; } };
+    let observe;
+    let refresh;
+    const mount = element => { root = element; root.isConnected = true; };
+    const list = new Element('div');
+    list.className = 'movie-list';
+    list.before = mount;
+    function tag(label, query) {
+        const link = new Element('a');
+        link.textContent = label;
+        link.setAttribute('href', '/tags?' + query);
+        return link;
+    }
+    function addCard(code, labels = []) {
+        const card = new Element('article');
+        card.className = 'item';
+        card.code = code;
+        const link = new Element('a');
+        link.setAttribute('href', '/v/sample' + list.children.length);
+        link.className = 'detail-link';
+        const native = new Element('button');
+        native.className = 'existing-action';
+        card.append(link, native, ...labels.map(([label, query]) => tag(label, query)));
+        card.querySelector = selector => selector === 'a[href*="/v/"]' ? link : Element.prototype.querySelector.call(card, selector);
+        list.append(card);
+        return card;
+    }
+    for (const code of codes) addCard(code, options.native?.[code]);
+    const detail = new Element('section');
+    detail.className = 'movie-panel-info';
+    detail.after = mount;
+    const row = new Element('div');
+    row.className = 'panel-block';
+    detail.append(row);
+    for (const [label, query] of options.detail || []) row.append(tag(label, query));
+    const nativeLinks = (options.nav || []).map(([label, href]) => {
+        const node = new Element('a');
+        node.textContent = label;
+        node.setAttribute('href', href);
+        return node;
+    });
+    const nativeSearch = new Element('form');
+    nativeSearch.setAttribute('action', '/search');
+    const input = new Element('input');
+    input.name = 'q';
+    input.select = () => { input.selected = true; };
+    nativeSearch.querySelector = () => input;
+    const body = new Element('body');
+    body.prepend = mount;
+    body.append = element => { element.isConnected = true; body.children.push(element); };
     const window = { addEventListener() {} };
     window.top = window;
     const deps = {
         resource: {
-            getState: () => ({}), isWorkBlacklisted: () => false, whenReady: async () => {},
+            getState: () => ({}), getSourceAdapter: () => null,
+            isWorkBlacklisted: work => options.blocked?.includes(work.code) || false, whenReady: async () => {},
         },
-        list: () => list, getCode: card => card.code, readScore: () => ({}),
+        list: () => options.noList ? null : list, getCode: card => card.code, readScore: () => ({}), detailCode: () => 'DETAIL-42',
         applyCardLayout() {}, hideCoverPreview() {},
+        cachedPreview: () => options.noPreview ? '' : 'https://example.invalid/preview.png',
     };
     const state = {
         location, window, deps, URL, URLSearchParams, crypto, performance,
-        document: { createElement: tag => new Element(tag), querySelector: () => null, addEventListener() {} },
+        document: {
+            createElement: tag => new Element(tag),
+            querySelector(selector) {
+                if (options.detail && selector.includes('.movie-panel-info')) return detail;
+                if (selector === 'main, .section') return body;
+                return null;
+            },
+            querySelectorAll(selector) {
+                if (selector.includes('#navbar-menu-hero')) return nativeLinks;
+                if (selector.includes('a.is-active')) return options.activeFilter ? [nativeLinks[0]] : [];
+                if (selector === 'form[action]') return options.search ? [nativeSearch] : [];
+                return [];
+            },
+            addEventListener() {}, body, activeElement: input,
+        },
         IntersectionObserver: class { observe() {} disconnect() {} },
-        MutationObserver: class { observe() {} },
-        setInterval() {}, clearTimeout() {}, setTimeout() {},
+        MutationObserver: class { constructor(callback) { observe = callback; } observe() {} },
+        setInterval() {}, clearTimeout() {}, setTimeout(callback) { refresh = callback; },
         GM_addValueChangeListener() {},
         GM_getValue(key, fallback) { return values.get(key) ?? fallback; },
         GM_listValues: () => [...values.keys()],
         GM_setValue(key, value) { writes.push(key); values.set(key, value); },
         GM_deleteValue(key) { values.delete(key); },
         fetch: async () => { requests++; return { ok: false }; },
-        AbortSignal,
+        Option: class { constructor() {} }, AbortController, AbortSignal,
     };
-    app.runInNewContext(state);
+    const model = app.runInNewContext(state);
     const control = name => root.controls.get(name);
     const entries = () => control('cards').children;
     function button(code, label) {
-        const card = entries().find(node => node.dataset.code === code);
+        const card = entries().find(node => node._laosijiRecommendation?.code === code);
         assert.ok(card, code);
         const btn = card.children.flatMap(node => node.children || []).find(node => node.tag === 'button' && node.textContent === label);
         assert.ok(btn, label);
@@ -89,7 +178,9 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42']) {
     }
     return {
         control, button, entries, writes, requests: () => requests,
-        key: type => prefix + type, values, state,
+        key: type => prefix + type, values, state, model, list, row, addCard, body, nativeLinks, input,
+        runTimer() { const callback = refresh; refresh = undefined; callback?.(); },
+        dynamic(card) { observe([{ type: 'childList', target: list, addedNodes: [card], removedNodes: [] }]); refresh?.(); },
     };
 }
 
@@ -147,4 +238,193 @@ test('相邻的加入待看和不感兴趣仍沿用原有行为', () => {
     page.control('undo').onclick();
     assert.equal(page.values.get(page.key('saved.' + code)).saved, true);
     assert.ok(page.button(code, '已加入待看'));
+});
+
+test('详情原链接可用，选择、撤销和暂停使用独立的类别偏好', () => {
+    const page = rankingPage([], { detail: [['Ｔａｇ   A', 'c1=1'], ['Tag B', 'c1=2'], ['ignore', 'other=9']] });
+    const original = page.row.children.slice(0, 3);
+    const buttons = page.row.querySelectorAll('button');
+    assert.deepEqual(buttons.map(node => node.textContent), ['Ｔａｇ A', 'Tag B']);
+    const key = page.key('tag.tag a');
+    buttons[0].onclick();
+    assert.equal(page.values.get(key).label, 'Ｔａｇ A');
+    assert.equal(buttons[0].attributes.get('aria-pressed'), 'true');
+    assert.equal(page.values.has(page.key('tag.tag b')), false);
+    assert.equal([...page.values.keys()].some(path => path.includes('.event.') || path.includes('.feedback.')), false);
+    assert.deepEqual(page.row.children.slice(0, 3), original);
+    assert.equal(original[0].getAttribute('href'), '/tags?c1=1');
+    page.control('undo').onclick();
+    assert.equal(buttons[0].attributes.get('aria-pressed'), 'false');
+    buttons[0].onclick();
+    page.control('tag-preferences').querySelector('button').onclick();
+    assert.equal(page.values.has(key), false);
+    page.control('undo').onclick();
+    assert.equal(page.values.has(key), true);
+    page.control('enable').onclick();
+    assert.equal(buttons[0].disabled, true);
+    assert.equal(page.control('tag-preferences').hidden, true);
+    buttons[1].onclick();
+    assert.equal(page.values.has(page.key('tag.tag b')), false);
+});
+
+test('只对规范化后精确相同的类别加分，黑名单和候选范围仍生效', () => {
+    const page = rankingPage();
+    const works = new Map([
+        ['A-1', {code: 'A-1', url: '/a', tags: ['Tag X Extra']}],
+        ['B-1', {code: 'B-1', url: '/b', tags: [' ＴＡＧ   X ', 'tag x']}],
+        ['C-1', {code: 'C-1', url: '/c', tags: ['tag x']}],
+        ['D-1', {code: 'D-1', url: '', tags: ['tag x']}],
+    ]);
+    const data = {feedback: [], event: [], tag: [{code: 'tag x'}], limit: 1};
+    const ranked = page.model.rank(works, new Map([['C-1', {blocked: true}]]), [], data, () => false, () => 0);
+    assert.equal(ranked[0].code, 'B-1');
+    assert.match(ranked[0].reason, /你偏好的类别/);
+    assert.ok(ranked[0].score > 0);
+    const plain = page.model.rank(works, new Map(), [], {...data, limit: 10}, () => false, () => 0)
+        .find(work => work.code === 'A-1');
+    assert.ok(!plain.reasons.some(reason => reason.includes('偏好的类别')));
+});
+
+test('普通卡复用待看，显示原生和缓存标签，动态新增及重复渲染不会复制控件', () => {
+    const seed = [['laosijiRecommendations.data.v1.test.tag.favorite', {code: 'favorite', label: 'Favorite'}]];
+    const page = rankingPage(['FIRST-1', 'MISSING-2'], {
+        cache: ['FIRST-1'], seed,
+        native: {'FIRST-1': [['A', 'c1=2'], ['B', 'c1=3'], ['Favorite', 'c1=4'], ['D', 'c1=5']]},
+    });
+    const [first, missing] = page.list.children;
+    const footer = card => card.querySelector('.laosiji-list-preferences');
+    assert.equal(footer(first).firstElementChild.children[0].textContent, 'Favorite');
+    assert.equal(footer(first).firstElementChild.children.length, 3);
+    assert.equal(footer(missing).firstElementChild.children[0].textContent, '标签未加载');
+    assert.ok(first.querySelector('.existing-action'));
+    assert.ok(!first.querySelector('.detail-link').querySelector('.laosiji-list-preferences'));
+    const preserved = footer(first).lastElementChild;
+    const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    preserved.onclick(event);
+    assert.equal(event.prevented && event.stopped, true);
+    assert.equal(preserved.textContent, '已加入待看');
+    assert.equal(page.values.get(page.key('saved.FIRST-1')).saved, true);
+    page.control('saved').onclick();
+    assert.ok(page.button('FIRST-1', '移出待看'));
+    page.control('saved').onclick();
+    const dynamic = page.addCard('EXTRA-3', [['New category', 'c1=6']]);
+    page.dynamic(dynamic);
+    page.dynamic(dynamic);
+    assert.equal(dynamic.querySelectorAll('.laosiji-list-preferences').length, 1);
+    assert.equal(footer(dynamic).firstElementChild.children[0].textContent, 'New category');
+    assert.equal(footer(first).lastElementChild, preserved);
+    page.control('enable').onclick();
+    assert.equal(preserved.disabled, true);
+    preserved.onclick(event);
+    assert.equal(page.values.get(page.key('saved.FIRST-1')).saved, true);
+});
+
+test('只有缓存标签时仍展示，暂停或折叠列表不会额外请求标签', () => {
+    const page = rankingPage(['CACHE-1'], { cache: ['CACHE-1'] });
+    const card = page.list.children[0];
+    const footer = card.querySelector('.laosiji-list-preferences');
+    assert.equal(footer.firstElementChild.children[0].textContent, 'sample');
+    const count = page.requests();
+    page.control('enable').onclick();
+    const added = page.addCard('NEW-2');
+    page.dynamic(added);
+    assert.equal(added.querySelector('.laosiji-list-tags').children[0].textContent, '标签未加载');
+    assert.equal(page.requests(), count);
+});
+
+test('发现栏保留六组真实原生导航和筛选，缺少作品卡的短评页只提供原生浏览', () => {
+    const nav = [
+        ['類別', '/tags'], ['排行榜', '/rankings'], ['演員', '/actors'], ['系列', '/series'],
+        ['片商', '/makers'], ['看短評', '/reviews'], ['外站', 'https://example.invalid/tags'],
+    ];
+    const expected = [['/tags?c2=9', '类别'], ['/rankings/movies?type=weekly', '排行榜'],
+        ['/actors/demo', '演员'], ['/series/demo', '系列'], ['/makers/demo', '片商'], ['/reviews', '其他']];
+    for (const [route, label] of expected) {
+        const reviews = route === '/reviews';
+        const page = rankingPage(reviews ? [] : ['FIRST-1'], { route, nav, noList: reviews });
+        const links = page.control('sources').children;
+        assert.deepEqual(links.map(link => link.textContent), expected.map(([, name]) => name));
+        assert.equal(links.find(link => link.textContent === label).attributes.get('aria-current'), 'page');
+        assert.match(page.control('context').textContent, new RegExp(label));
+        assert.equal(page.nativeLinks[0].getAttribute('href'), '/tags');
+        assert.equal(page.state.location.search, new URL(route, page.state.location.origin).search);
+        if (reviews) {
+            assert.equal(page.control('cockpit').hidden, true);
+            assert.equal(page.entries().length, 0);
+            assert.match(page.control('status').textContent, /原生浏览/);
+        }
+    }
+    const page = rankingPage([], { route: '/unknown', noList: true, nav });
+    assert.throws(() => page.control('context'), TypeError);
+});
+
+test('搜索上下文保留原词，站内搜索按钮聚焦已有输入，不提交表单', () => {
+    const page = rankingPage(['FIRST-1'], {route: '/search?q=Sample+42', search: true});
+    assert.equal(page.control('context').textContent, '搜索：Sample 42');
+    assert.equal(page.control('search').hidden, false);
+    page.control('search').click();
+    assert.equal(page.input.focused, true);
+    assert.equal(page.input.selected, true);
+    assert.equal(page.state.location.search, '?q=Sample+42');
+    const filtered = rankingPage(['FIRST-1'], {
+        route: '/tags?c1=2', nav: [['已选条件', '/tags?c1=2']], activeFilter: true,
+    });
+    assert.equal(filtered.control('context').textContent, '类别 · 已选条件');
+});
+
+test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均保留上下文', () => {
+    const page = rankingPage();
+    const before = page.requests();
+    page.control('cockpit').click();
+    const cockpit = page.body.children[0];
+    const get = name => cockpit.controls.get(name);
+    assert.equal(get('context').textContent, '排行榜 · 当前页');
+    assert.equal(get('progress').textContent, '1 / 2');
+    assert.equal(get('boards').hidden, true);
+    assert.equal(get('previous').disabled, true);
+    assert.equal(get('close').focused, true);
+    const firstTitle = get('title').textContent;
+    assert.notEqual(get('categories').textContent.trim(), '');
+    assert.notEqual(get('reason').textContent.trim(), '');
+    const key = pressed => cockpit.handlers.get('keydown')({
+        key: pressed, target: get('next'), preventDefault() {},
+    });
+    key('ArrowRight');
+    assert.equal(get('progress').textContent, '2 / 2');
+    assert.equal(get('next').disabled, true);
+    const lastTitle = get('title').textContent;
+    assert.notEqual(lastTitle, firstTitle);
+    get('save').click();
+    assert.equal(get('save').textContent, '已加入待看');
+    get('like').click();
+    assert.equal(get('like').textContent, '已记录偏好');
+    key('Escape');
+    assert.equal(cockpit.hidden, true);
+    assert.equal(page.input.focused, true);
+    page.control('cockpit').click();
+    assert.equal(get('title').textContent, lastTitle);
+    assert.equal(get('progress').textContent, '2 / 2');
+    key('ArrowLeft');
+    assert.equal(get('title').textContent, firstTitle);
+    assert.equal(page.requests(), before);
+});
+
+test('驾驶舱空候选显示实况，预览错误不会切换作品或写入偏好', async () => {
+    const empty = rankingPage(['ONE-1'], {blocked: ['ONE-1']});
+    empty.control('cockpit').click();
+    const emptyGet = name => empty.body.children[0].controls.get(name);
+    assert.equal(emptyGet('progress').textContent, '0 / 0');
+    assert.match(emptyGet('feed').textContent, /暂无可推荐作品/);
+    assert.equal(emptyGet('next').disabled, true);
+
+    const page = rankingPage(['ONE-1'], {noPreview: true});
+    page.control('cockpit').click();
+    const get = name => page.body.children[0].controls.get(name);
+    const title = get('title').textContent;
+    await Promise.resolve();
+    page.runTimer();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(get('preview').textContent, /暂无可用剧照|预览暂不可用/);
+    assert.equal(get('title').textContent, title);
+    assert.equal(page.values.has(page.key('feedback.ONE-1')), false);
 });
