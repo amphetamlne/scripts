@@ -242,3 +242,66 @@ test('未知版本显示兼容性提示，仍可确认已识别的记录', async
     assert.equal(p.merges.length, 2);
     assert.deepEqual(Object.keys(p.merges[0].works), ['A']);
 });
+
+test('本地预览按实际合并键计算新增和已有记录，预览和取消不写入', async () => {
+    const p = panel();
+    const current = {
+        works: { shared: { code: 'other' }, existingCode: {} },
+        actors: { actor: {} },
+        relations: { link: {} },
+    };
+    p.state.Ht.sources = { javdb: current, javbus: { works: { elsewhere: {} } } };
+    const before = JSON.stringify(p.state.Ht);
+    await p.choose(file('impact.json', JSON.stringify({
+        works: { shared: { code: 'diff' }, elsewhere: { code: 'existingCode' } },
+        actors: { actor: {} },
+        relations: { newLink: {} },
+    })));
+    assert.match(p.html(), /合并影响（JavDB）/);
+    assert.match(p.html(), /作品<\/th><td>1<\/td><td>1<\/td>/);
+    assert.match(p.html(), /演员<\/th><td>0<\/td><td>1<\/td>/);
+    assert.match(p.html(), /关联<\/th><td>1<\/td><td>0<\/td>/);
+    await p.click('import-cancel');
+    assert.doesNotMatch(p.html(), /合并影响/);
+    assert.equal(JSON.stringify(p.state.Ht), before);
+    assert.equal(p.merges.length, 0);
+});
+
+test('分站备份只统计当前站点，空备份不显示影响表也不初始化站点数据', async () => {
+    const p = panel();
+    p.state.Ht.sources = { javbus: { works: { one: {} } } };
+    p.state.Dt = () => 'javbus';
+    await p.choose(file('sites.json', JSON.stringify({sources: {
+        javdb: { works: { other: {}, ignored: {} } },
+        javbus: { works: { one: {} } },
+    }})));
+    assert.match(p.html(), /合并影响（JavBus）/);
+    assert.match(p.html(), /作品<\/th><td>0<\/td><td>1<\/td>/);
+    await p.choose(file('empty.json', JSON.stringify({source: 'javbus', works: {}})));
+    assert.match(p.html(), /备份中没有可合并的记录/);
+    assert.doesNotMatch(p.html(), /合并影响/);
+    await p.choose(file('other.json', JSON.stringify({source: 'javdb', works: {one: {}}})));
+    assert.doesNotMatch(p.html(), /合并影响/);
+    assert.deepEqual(Object.keys(p.state.Ht.sources), ['javbus']);
+    assert.equal(p.merges.length, 0);
+});
+
+test('黑名单按对象键和去重后的精确关键词单列，确认沿用原合并参数', async () => {
+    const p = panel();
+    p.state.Ht.sources = { javdb: { blacklist: {
+        actors: { one: {} }, works: {}, codeKeywords: ['TAG'], titleKeywords: ['same'],
+    } } };
+    await p.choose(file('blocked.json', JSON.stringify({blacklist: {
+        actors: { one: {}, two: {} }, works: { example: {} },
+        codeKeywords: [' TAG ', 'TAG', 'tag'], titleKeywords: ['same'],
+    }})));
+    assert.match(p.html(), /黑名单演员<\/th><td>1<\/td><td>1<\/td>/);
+    assert.match(p.html(), /黑名单作品<\/th><td>1<\/td><td>0<\/td>/);
+    assert.match(p.html(), /黑名单番号关键词<\/th><td>1<\/td><td>1<\/td>/);
+    assert.match(p.html(), /黑名单标题关键词<\/th><td>0<\/td><td>1<\/td>/);
+    assert.equal(p.merges.length, 0);
+    await p.click('import-apply');
+    assert.equal(p.merges.length, 1);
+    assert.equal(p.merges[0].source, 'javdb');
+    assert.deepEqual(Array.from(p.merges[0].blacklist.codeKeywords), ['TAG', 'tag']);
+});
