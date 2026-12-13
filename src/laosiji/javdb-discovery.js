@@ -262,7 +262,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     let ordinarySequence = [];
     let filterable = false;
     const previewCacheIndex = new Map(), previewCacheQueue = new Set();
-    let indexingPreview = false;
+    let indexingPreview = false, previewIndexRevision = 0, lastPreviewRecheck = -Infinity;
     const feedbackNotice = document.createElement('aside');
     feedbackNotice.className = 'laosiji-feedback-notice';
     feedbackNotice.hidden = true;
@@ -1053,6 +1053,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         return Boolean(cachedPreview?.(code) || previewCacheIndex.get(code) > Date.now());
     }
 
+    function refreshPreviewIndexOnReturn() {
+        if (!filterable || resultFilter !== 'preview') { scheduleRefresh(); return; }
+        const now = Date.now();
+        if (now - lastPreviewRecheck >= 1500) {
+            lastPreviewRecheck = now;
+            previewIndexRevision++;
+            for (const [code, expires] of previewCacheIndex) if (expires <= now) previewCacheIndex.delete(code);
+        }
+        scheduleRefresh();
+    }
+
     function indexLoadedPreviews(entries) {
         if (!readCachedPreview || !filterable || resultFilter !== 'preview') return;
         for (const [, work] of entries) {
@@ -1061,13 +1072,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
         if (indexingPreview || !previewCacheQueue.size) return;
         indexingPreview = true;
+        const revision = previewIndexRevision;
         (async () => {
-            while (previewCacheQueue.size && filterable && resultFilter === 'preview') {
+            while (previewCacheQueue.size && filterable && resultFilter === 'preview' && revision === previewIndexRevision) {
                 const batch = [...previewCacheQueue].slice(0, 8);
                 await Promise.all(batch.map(async code => {
                     let expires = 0;
                     try { expires = (await readCachedPreview(code)) || 0; } catch {}
-                    previewCacheIndex.set(code, expires);
+                    if (revision === previewIndexRevision) previewCacheIndex.set(code, expires);
                     previewCacheQueue.delete(code);
                 }));
             }
@@ -1807,9 +1819,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         scheduleRefresh();
     });
     resource.whenReady().then(scheduleRefresh, scheduleRefresh);
-    for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'laosiji-preview-rating-change', 'focus']) {
+    for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'laosiji-preview-rating-change']) {
         window.addEventListener(event, scheduleRefresh);
     }
+    window.addEventListener('focus', refreshPreviewIndexOnReturn);
     for (const event of ['pointerdown', 'keydown', 'scroll']) {
         window.addEventListener(event, () => { if (pageContext) pageContext.active = performance.now(); }, { passive: true });
     }
@@ -1817,7 +1830,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         flushDetail();
         if (pageContext) pageContext.last = performance.now();
         visibleCards.clear();
-        if (!document.hidden) scheduleRefresh();
+        if (!document.hidden) refreshPreviewIndexOnReturn();
     });
     window.addEventListener('pagehide', flushDetail);
     if (home) {

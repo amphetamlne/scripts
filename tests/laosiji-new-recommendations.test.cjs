@@ -138,7 +138,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     const body = new Element('body');
     body.prepend = mount;
     body.append = element => { element.isConnected = true; body.children.push(element); };
-    const window = { addEventListener() {}, confirm: () => options.confirm ?? false };
+    const window = { listeners: new Map(), addEventListener(name, fn) { this.listeners.set(name, fn); }, confirm: () => options.confirm ?? false };
     window.top = window;
     const deps = {
         resource: {
@@ -1078,4 +1078,20 @@ test('快翻 A→B→A 时只允许本次 A 的异步结果上屏', async () => 
     current.onload();
     assert.equal(get('picture').firstElementChild,current);
     assert.match(get('preview-timing').textContent,/画面就绪/);
+});
+test('active preview filter rechecks previous misses after cache is populated by another tab', async () => {
+    let found = false;
+    const page = rankingPage(['FIRST-1'], {route:'/search?q=needle',search:true,noPreview:true,
+        readCachedPreview:async () => found ? Date.now()+30000 : 0});
+    const [first] = page.list.children;
+    page.filters.children[2].click();
+    await new Promise(resolve=>setImmediate(resolve));
+    page.runTimer();
+    assert.equal(first.classList.contains('laosiji-result-filtered'),true);
+    found = true;
+    page.state.window.listeners.get('focus')();
+    page.runTimer();
+    await new Promise(resolve=>setImmediate(resolve));
+    page.runTimer();
+    assert.equal(first.classList.contains('laosiji-result-filtered'),false);
 });

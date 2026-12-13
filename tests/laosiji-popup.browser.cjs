@@ -158,7 +158,11 @@ async function run(browser) {
     const seedState = () => page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
     const hydrate = async (seed, bufferEnabled = false) => {
         await page.evaluate(services, seed);
-        if (bufferEnabled) await page.evaluate(mode => {
+        if (bufferEnabled === 'preview-index') await page.evaluate(() => {
+            window.localPreviewIndex = {};
+            deps.readCachedPreview = async code => window.localPreviewIndex[code] || 0;
+        });
+        else if (bufferEnabled) await page.evaluate(mode => {
             window.fixtureBufferedBytes = [];
             deps.preloadPreview = async (url, live) => {
                 if (!live() || mode === 'native-fallback' || mode === 'native-no-address') return {};
@@ -904,6 +908,22 @@ async function run(browser) {
     await page.keyboard.press('Escape');
     assert.equal(await actorTrigger.evaluate(el=>document.activeElement===el),true);
     assert.equal(requests.length,beforeFavorites);
+    const indexPage = origin + '/search?q=preview-index&type=1';
+    documents.set(indexPage, chartCards(1,2));
+    await visit(indexPage, 'preview-index');
+    const indexBefore = requests.length;
+    const previewFilter = page.getByRole('button',{name:'只看已有预览',exact:true});
+    await previewFilter.click();
+    await page.locator('[data-laosiji-result-filters]').getByText(/已加载卡片暂无匹配/).waitFor();
+    await page.evaluate(() => {
+        window.localPreviewIndex['TEST-02'] = Date.now() + 180000;
+        window.dispatchEvent(new Event('focus'));
+    });
+    await page.locator('.movie-list > .item[data-code="TEST-02"]').waitFor();
+    assert.equal(await page.locator('.movie-list > .item[data-code="TEST-01"]').isVisible(),false);
+    assert.equal(await previewFilter.getAttribute('aria-pressed'),'true');
+    assert.equal(await page.url(),indexPage);
+    assert.equal(requests.length,indexBefore);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 
