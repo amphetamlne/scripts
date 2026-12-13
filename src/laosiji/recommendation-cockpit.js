@@ -117,6 +117,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             background:#202733;border:1px solid #424b5b;border-radius:4px;width:max-content;max-width:min(300px,70vw)}
         #laosiji-recommendation-cockpit .rec-cockpit-nav output{min-width:6ch;text-align:center}
         #laosiji-recommendation-cockpit [data-cockpit="categories"]{overflow-wrap:anywhere}
+        #laosiji-recommendation-cockpit [data-cockpit="preview-diagnostics"] {font-size:.8rem;color:#b4bdcb}
+        #laosiji-recommendation-cockpit [data-cockpit="preview-diagnostics"] summary {cursor:pointer}
+        #laosiji-recommendation-cockpit [data-cockpit="preview-timing"] {display:block}
         #laosiji-recommendation-cockpit button:focus-visible,#laosiji-recommendation-cockpit a:focus-visible{outline:2px solid #a7e2d2;outline-offset:2px}
         @media(max-width:560px){
             #laosiji-recommendation-cockpit{grid-template-rows:auto minmax(120px,1fr) auto auto;gap:8px}
@@ -180,6 +183,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <small data-cockpit="reason"></small>
                 <dl class="rec-cockpit-facts" data-cockpit="facts" hidden></dl>
                 <div><small data-cockpit="warm-count" hidden></small></div>
+                <details data-cockpit="preview-diagnostics" hidden>
+                    <summary>预览诊断</summary>
+                    <output data-cockpit="preview-timing" aria-label="本次预览用时"></output>
+                </details>
                 <details data-cockpit="reason-details" hidden><summary>更多推荐依据</summary><ul data-cockpit="reason-list"></ul></details>
             </div>
             <div data-cockpit="card-meta" hidden></div>
@@ -256,7 +263,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let dismissed;
     let noticeTicket;
     let visibleMediaUrl = '';
-    let pictureRequest;
+    let pictureRequest, presentation;
     let landing = 'start';
     let cursor = -1;
     let current;
@@ -275,7 +282,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let mediaReady = false;
     let mode = 'preview';
     let beforeTools = 'preview';
-    let retryAt = 0, softPause = false;
+    let retryAt = 0, softPause = false, timing;
     root.dataset.info = 'auto';
     const narrow = window.matchMedia?.('(max-width:800px)');
     function updateInfoToggle() {
@@ -298,6 +305,28 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const scopeKey = (type, code) => model.dataKey(model.config().epoch, type, code);
     get('dismiss').title = '只跳过这部；要调整类别请用底栏标签。';
     const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function showTiming() {
+        if (!timing) return;
+        const fields = [timing.path];
+        if (timing.lookupQueue != null) fields.push(`查址任务排队 ${timing.lookupQueue} ms`);
+        if (timing.imageQueue != null) fields.push(`图片任务排队 ${timing.imageQueue} ms`);
+        if (timing.address != null) fields.push(`查址（含排队）${timing.address} ms`);
+        if (timing.ready != null) {
+            if (timing.address != null && timing.path !== '站内剧照') {
+                fields.push(`查址后（等候、下载与解码）${Math.max(0,timing.ready-timing.address)} ms`);
+            }
+            fields.push(`画面就绪 ${timing.ready} ms`);
+        }
+        get('preview-timing').textContent = fields.filter(Boolean).join(' · ');
+    }
+    function markAddress(result) {
+        if (timing?.path === '查找三源' && timing.address == null) {
+            timing.address = Math.round(performance.now() - timing.start);
+            if (Number.isFinite(result?.queueMs)) timing.lookupQueue = result.queueMs;
+            showTiming();
+        }
+    }
 
     function articleUrl(value) {
         const href = model.absoluteUrl(value);
@@ -417,13 +446,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         }
     }
 
+    function knownStills(work) {
+        const saved = GM_getValue(scopeKey('cockpit', 'frames'), {})[work.code];
+        return Array.isArray(saved?.urls) && saved.at > Date.now() - (saved.urls.length ? 12 * 3600000 : 20 * 60000)
+            ? saved.urls : null;
+    }
     function loadManifest(work, valid) {
         const file = scopeKey('cockpit', 'frames');
-        const cache = GM_getValue(file, {});
-        const saved = cache[work.code];
-        if (Array.isArray(saved?.urls) && saved.at > Date.now() - (saved.urls.length ? 12 * 3600000 : 20 * 60000)) {
-            return Promise.resolve(saved.urls);
-        }
+        const saved = knownStills(work);
+        if (saved) return Promise.resolve(saved);
         if (pending.get(work.code)?.valid()) return pending.get(work.code).task;
         const url = articleUrl(work.url);
         if (!url) return Promise.resolve([]);
@@ -488,7 +519,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (!alive()) return;
             request.cancel = null;
             if (defer) paint();
-            if (!fallback) mediaReady = true;
+            if (!fallback) {
+                mediaReady = true;
+                if (timing && timing.ready == null) {
+                    timing.ready = Math.round(performance.now() - timing.start);
+                    showTiming();
+                }
+            }
             if (sheet && landing === 'end') {
                 view.scrollTop = view.scrollHeight;
                 landing = 'start';
@@ -687,7 +724,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 url: result?.blob ? URL.createObjectURL(result.blob) : '',
                 blocked: result?.blocked,
                 retryAt: result?.retryAt, softPause: result?.softPause,
-                onDemandOnly: result?.onDemandOnly,
+                onDemandOnly: result?.onDemandOnly, queueMs:result?.queueMs,
             };
             syncWarmCount();
             return entry.result;
@@ -725,11 +762,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const active = () => alive() && mode === 'preview' && !document.hidden;
         if (!active()) return;
         // No speculative detail downloads while someone is rapidly moving across cards.
-        if (wait) {
+        if (wait && !knownStills(work)?.length) {
             get('preview').textContent = '暂无三源预览 · 可尝试站内剧照';
             await delay(400);
         }
         if (!active()) return;
+        if (timing) { timing.path = '站内剧照'; showTiming(); }
         get('preview').textContent = '正在准备站内剧照…';
         const frames = await loadManifest(work, active);
         if (!active()) return;
@@ -748,6 +786,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const currentPane = () => alive() && mode === 'preview';
         const start = async cached => {
             if (!currentPane()) return;
+            if (timing && Number.isFinite(cached?.queueMs)) { timing.imageQueue = cached.queueMs; showTiming(); }
             if (cached?.blocked) {
                 retryAt = cached.retryAt || 0;
                 softPause = !!cached.softPause;
@@ -918,6 +957,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     };
 
     function show(work, { retry = false, enterAt = 'start' } = {}) {
+        const occurrence = presentation = {};
         // Page previews become stale while this surface owns the screen.
         // Give the new foreground a chance to adopt a same-work transfer before pruning.
         if (prunePreview) Promise.resolve().then(prunePreview);
@@ -937,6 +977,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         current = work || null;
         mediaReady = false;
         shownAt = performance.now();
+        timing = mode === 'preview' && current ? {start:shownAt,path:'查找三源'} : null;
+        get('preview-diagnostics').hidden = !timing;
+        if (timing) showTiming();
         frameIndex = 0;
         previews = [];
         isSheet = false;
@@ -993,7 +1036,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('rating').replaceChildren(model.renderCoverRating(work.code, {compact:true}));
         updateButtons(work);
         const token = generation;
-        const alive = () => !root.hidden && token === generation && current === work;
+        const alive = () => !root.hidden && token === generation && occurrence === presentation && current === work;
         exposureTimer = setTimeout(() => { if (alive() && !document.hidden) onVisible(work); }, 900);
         if (mode !== 'preview') {
             if (warmPreview && mode === 'card' && model.browseOptions().preheat) {
@@ -1013,6 +1056,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const painted = paintedImages.get(work.code);
         const ready = retained || (imageCache.has(painted) ? painted : '');
         if (ready) {
+            if (timing) { timing.path = '复用已缓存图片'; showTiming(); }
             previews = [ready];
             isSheet = true;
             restoredFrame(work);
@@ -1024,6 +1068,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const sheet = model.absoluteUrl(existing?.at > Date.now() - 12 * 3600000 && existing.url || recentUrl);
         if (warmPreview) {
             if (sheet) {
+                if (timing) { timing.path = '复用已找到的地址'; showTiming(); }
                 const provenance = preloadPreview && sheet === recentUrl && !warmedImages.get(work.code)?.result?.url
                     ? primePreview(work.code, () => alive() && mode === 'preview') : Promise.resolve(null);
                 void provenance.then(item => {
@@ -1038,6 +1083,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 const foreground = primePreview(work.code, () => alive() && mode === 'preview', retry);
                 foreground.then(async result => {
                     if (!alive() || mode !== 'preview') return;
+                    markAddress(result);
                     const url = model.absoluteUrl(result?.url);
                     if (url) {
                         await loadCurrentSheet(work, url, alive, retry, result.source);
@@ -1078,6 +1124,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
 
     function showCooldown() {
+        if (timing) { timing.path = softPause ? '临时降速' : '等待来源许可'; showTiming(); }
         const time = retryAt > Date.now() ? new Date(retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
         get('preview').textContent = softPause
             ? '来源暂时不稳定，预热已降速 · 可手动优先重试'

@@ -627,6 +627,12 @@ async function run(browser) {
     await cockpit.locator('[data-cockpit="warm-count"]').filter({hasText:'大图已缓存 2 / 2'}).waitFor();
     const bufferedSheet = picture.locator('img.rec-cockpit-sheet');
     await bufferedSheet.evaluate(img => img.decode());
+    const diagnostic = cockpit.locator('[data-cockpit="preview-diagnostics"]');
+    const timing = diagnostic.locator('[data-cockpit="preview-timing"]');
+    await diagnostic.locator('summary').click();
+    assert.match(await timing.textContent(), /画面就绪 \d+ ms/);
+    assert.doesNotMatch(await timing.textContent(), /https?:/);
+    await diagnostic.locator('summary').click();
     assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
     assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
     await cockpit.locator('[data-cockpit="next"]').click();
@@ -837,6 +843,9 @@ async function run(browser) {
     await page.keyboard.press('ArrowRight');
     await picture.locator('img[src="' + photos[0] + '"]').waitFor();
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-084/);
+    const actualTiming = await cockpit.locator('[data-cockpit="preview-timing"]').textContent();
+    assert.match(actualTiming, /站内剧照.*查址.*画面就绪/);
+    assert.doesNotMatch(actualTiming, /https?:|TEST-/);
     assert.deepEqual(requests.slice(noAddressFrom), [noAddressPage, noAddressDetail, photos[0]]);
     await page.keyboard.press('Escape');
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');

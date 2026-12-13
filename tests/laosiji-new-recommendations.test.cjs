@@ -1052,3 +1052,30 @@ test('待看接续只保存本机作品号，重载后恢复，处理完末尾�
     get('undo').click();
     assert.equal(page.values.get(cursor),'SAVE-1');
 });
+
+test('快翻 A→B→A 时只允许本次 A 的异步结果上屏', async () => {
+    const images = [], loaders = [];
+    const page = rankingPage(['FIRST-1','NEXT-2'], {
+        noPreview:true, cover:'https://example.invalid/cover.png',
+        onCreate(tag, el) { if (tag === 'img') images.push(el); },
+        warmPreview(code, live, focused) {
+            return focused ? new Promise(resolve => loaders.push({code,resolve})) : Promise.resolve({});
+        },
+    });
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const get = key => page.body.children.at(-1).controls.get(key);
+    get('next').click();
+    get('previous').click();
+    assert.deepEqual(loaders.map(job=>job.code),['FIRST-1','NEXT-2','FIRST-1']);
+    loaders[0].resolve({url:'https://example.invalid/stale.png'});
+    loaders[1].resolve({url:'https://example.invalid/other.png'});
+    await flush();
+    assert.ok(!images.some(img=>/stale|other/.test(img.src || '')));
+    loaders[2].resolve({url:'https://example.invalid/current.png'});
+    await flush();
+    const current = images.find(img=>img.src?.includes('current.png'));
+    current.onload();
+    assert.equal(get('picture').firstElementChild,current);
+    assert.match(get('preview-timing').textContent,/画面就绪/);
+});
