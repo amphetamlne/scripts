@@ -49,7 +49,7 @@ const list = `<style>${css}</style><div class="movie-list jav-card-grid javdb-ca
 // capture listener, iframe load callback, model and card renderers run in Chromium.
 function services(seed) {
     const data = new Map(seed ?? [
-        ['laosijiRecommendations.settings.v1', { enabled: true, epoch: 'test' }],
+        ['laosijiRecommendations.settings.v1', { enabled: true, epoch: 'test', browse:{autoCategories:false} }],
         ['laosijiRecommendations.data.v1.test.work.TEST-02', { code: 'TEST-02', tags: ['Silver'], updatedAt: Date.now() }],
     ]);
     window.previewFixture = { blocked: true, retryAt: Date.now() + 300000 };
@@ -170,7 +170,11 @@ async function run(browser) {
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
             };
-            deps.warmPreview = async code => mode === 'native-no-address' ? {} : ({url:'https://fixture.invalid/buffer/' + code + '.png'});
+            deps.warmPreview = async code => {
+                if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + code + '.png'};
+                if (code === 'TEST-084') await new Promise(resolve => setTimeout(resolve, 1050));
+                return {};
+            };
         }, bufferEnabled);
         await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps); window.fixtureWorkbench = () => laosijiOpenBrowseWorkbench();');
     };
@@ -837,17 +841,20 @@ async function run(browser) {
     const noAddressPage = origin + '/search?q=no-preview-address&type=1';
     documents.set(noAddressPage, chartCards(83,84));
     const noAddressDetail = origin + '/v/item84';
-    documents.set(noAddressDetail, '<main><div class="tile-images preview-images"><a href="/one.png"><img data-src="/thumb-a.png"></a></div></main>');
+    documents.set(noAddressDetail, detail.replaceAll('TEST-01', 'TEST-084').replace('</section>', row + '</section>') + '<main><div class="tile-images preview-images"><a href="/one.png"><img data-src="/thumb-a.png"></a></div></main>');
     const noAddressFrom = requests.length;
     await page.evaluate(() => {
         const key = 'laosijiRecommendations.settings.v1';
         const settings = GM_getValue(key);
-        GM_setValue(key,{...settings,browse:{...settings.browse,initialView:'preview'}});
+        const browse = {...settings.browse,initialView:'preview'};
+        delete browse.autoCategories; // New production default; other cases opt out to pin their network assertions.
+        GM_setValue(key,{...settings,browse});
     });
     await visit(noAddressPage, 'native-no-address');
     await page.locator('.movie-list [data-code="TEST-083"]').getByRole('button',{name:'从这张开始'}).click();
     // The first work is crossed before the 400ms intent threshold.
     await page.keyboard.press('ArrowRight');
+    await cockpit.locator('[data-cockpit="tag-toggle"]').getByText(/全部类别 · 8/).waitFor();
     await picture.locator('img[src="' + photos[0] + '"]').waitFor();
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-084/);
     const actualTiming = await cockpit.locator('[data-cockpit="preview-timing"]').textContent();
@@ -855,6 +862,24 @@ async function run(browser) {
     assert.doesNotMatch(actualTiming, /https?:|TEST-/);
     assert.deepEqual(requests.slice(noAddressFrom), [noAddressPage, noAddressDetail, photos[0]]);
     await page.keyboard.press('Escape');
+    const tagsPage = origin + '/search?q=auto-tags&type=1';
+    const tagPageDetail = origin + '/v/item86';
+    const skipTagDetail = origin + '/v/item85';
+    documents.set(tagsPage, chartCards(85,86));
+    documents.set(tagPageDetail, detail.replaceAll('TEST-01','TEST-086').replace('</section>', row + '</section>'));
+    documents.set(skipTagDetail, detail.replaceAll('TEST-01','TEST-085'));
+    const tagsStart = requests.length;
+    await visit(tagsPage);
+    await page.locator('[data-rec="native-cockpit"]').click();
+    await page.keyboard.press('ArrowRight');
+    await cockpit.locator('[data-cockpit="tag-toggle"]').getByText(/全部类别 · 8/).waitFor();
+    assert.deepEqual(requests.slice(tagsStart), [tagsPage, tagPageDetail]);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+        const key = 'laosijiRecommendations.settings.v1';
+        const settings = GM_getValue(key);
+        GM_setValue(key,{...settings,browse:{...settings.browse,autoCategories:false}});
+    });
     const favoritesPage = origin + '/search?q=favorites&type=1';
     documents.set(favoritesPage, chartCards(1,2,3));
     await visit(favoritesPage);

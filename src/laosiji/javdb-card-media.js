@@ -1,4 +1,4 @@
-// One page-local queue for explicit card actions. Never enqueue from render or toggle events.
+// One page-local queue for card actions and the currently focused cockpit work.
 function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
     const records = new Map();
     const stills = new Map();
@@ -41,6 +41,7 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
 
     function active(owner, started) {
         const state = model.config();
+        if (typeof owner === 'function') return state.enabled && state.epoch === started && !document.hidden && owner();
         return state.enabled && state.epoch === started && owner.open && owner.isConnected
             && !owner.hidden && !owner.parentElement?.closest('details:not([open]), [hidden]') && !document.hidden;
     }
@@ -164,7 +165,7 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
             const template = document.createElement('template');
             template.innerHTML = html;
             const doc = template.content;
-            if (doc.querySelector('input[type="password"], meta[http-equiv="refresh" i]')) stop('需要登录或跳转，已停止读取');
+            if (doc.querySelector('input[type="password"], #challenge-form, meta[http-equiv="refresh" i]')) stop('需要登录或跳转，已停止读取');
             const data = readDetail(doc, url);
             if (!data || data.code !== work.code) stop('详情编号不匹配');
             check();
@@ -288,5 +289,5 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
             }
         };
     }
-    return { bind, remember, load, cleanup };
+    return { bind, remember, load, cleanup, detailFor };
 }

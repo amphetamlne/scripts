@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, getCardStills, cleanCardReads, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -278,6 +278,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let siteCooldown = 0;
     let activeRequest;
     let generation = 0;
+    let categoryTimer;
     let shownAt = 0;
     let mediaReady = false;
     let mode = 'preview';
@@ -454,6 +455,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     function loadManifest(work, valid) {
         const file = scopeKey('cockpit', 'frames');
         const saved = knownStills(work);
+        if (saved?.length) return Promise.resolve(saved);
+        if (getCardStills) return getCardStills(work, valid).catch(() => []);
         if (saved) return Promise.resolve(saved);
         if (pending.get(work.code)?.valid()) return pending.get(work.code).task;
         const url = articleUrl(work.url);
@@ -764,7 +767,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         // No speculative detail downloads while someone is rapidly moving across cards.
         if (wait && !knownStills(work)?.length) {
             get('preview').textContent = '暂无三源预览 · 可尝试站内剧照';
-            await delay(400);
+            const remaining = 400 - (performance.now() - shownAt);
+            if (remaining > 0) await delay(remaining);
         }
         if (!active()) return;
         if (timing) { timing.path = '站内剧照'; showTiming(); }
@@ -958,6 +962,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function show(work, { retry = false, enterAt = 'start' } = {}) {
         const occurrence = presentation = {};
+        clearTimeout(categoryTimer);
+        cleanCardReads?.();
         // Page previews become stale while this surface owns the screen.
         // Give the new foreground a chance to adopt a same-work transfer before pruning.
         if (prunePreview) Promise.resolve().then(prunePreview);
@@ -1038,6 +1044,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const token = generation;
         const alive = () => !root.hidden && token === generation && occurrence === presentation && current === work;
         exposureTimer = setTimeout(() => { if (alive() && !document.hidden) onVisible(work); }, 900);
+        if (readCardTags && mode !== 'tools' && work.url && model.browseOptions().autoCategories) {
+            const epoch = model.config().epoch;
+            const valid = () => alive() && mode !== 'tools' && model.browseOptions().autoCategories;
+            categoryTimer = setTimeout(() => {
+                if (!valid() || document.hidden || get('read-tags').hidden || get('read-tags').disabled) return;
+                // Current work only; reuse an explicit read or fallback detail fetch for the same work.
+                void readCardTags(work, epoch, valid).then(() => { if (valid()) syncCardMeta(work); });
+            }, 700);
+        }
         if (mode !== 'preview') {
             if (warmPreview && mode === 'card' && model.browseOptions().preheat) {
                 if (preloadPreview) {
@@ -1274,6 +1289,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         current = null;
         generation++;
         root.hidden = true;
+        clearTimeout(categoryTimer);
+        cleanCardReads?.();
         if (mode === 'tools') mode = 'preview';
         clearTools();
         clearTimeout(exposureTimer);
@@ -1708,6 +1725,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         },
         syncPreviewOptions() {
             if (root.hidden) return;
+            cleanCardReads?.();
             trimWindow();
             prunePreview?.();
             if (get('retry').hidden) void fillWindow();

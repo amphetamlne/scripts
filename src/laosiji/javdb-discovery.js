@@ -1596,6 +1596,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             feedbackTicket: () => lastFeedback,
             openTools, shortcutGroups,
             readCardTags: media.load,
+            getCardStills: async (work, valid) => (await media.detailFor(work, model.config().epoch, valid)).images,
+            cleanCardReads: media.cleanup,
             decorateCard(host, work, tagTarget, quickTags) {
                 let footer = host.querySelector('.laosiji-list-preferences');
                 if (!footer) {
@@ -1666,6 +1668,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         ['wheelTurn', '长图边缘重新滚动时切换作品'],
         ['coverHoverWarm', '列表：停留在封面上时预热'],
         ['coverClickWarm', '列表：点击封面时预热'],
+        ['autoCategories', '驾驶舱：停留时自动读取缺失类别'],
         ['preheat', '驾驶舱：预热后续大图'],
         ['previewWindow', '驾驶舱：预热窗口（含当前）'],
         ['continuous', '推荐驾驶舱接近末尾时自动续看'],
@@ -1722,7 +1725,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 try {
                     model.setBrowseOption(name, name === 'previewWindow' ? Number(input.value) : select ? input.value : input.checked);
                     if (['coverHoverWarm','coverClickWarm'].includes(name)) coverIntents?.suspend();
-                    if (['preheat','previewWindow'].includes(name)) cockpit?.syncPreviewOptions();
+                    if (['preheat','previewWindow','autoCategories'].includes(name)) cockpit?.syncPreviewOptions();
                     if (name === 'libraryTaste') { stable = false; excludedBatch.clear(); }
                     if (name === 'autoBoards') autoBoardEntry = discovery?.identity;
                     status.textContent = '本机设置已保存';
