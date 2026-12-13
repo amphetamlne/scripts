@@ -151,10 +151,14 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         warmPreview: options.warmPreview,
     };
     const state = {
-        location, window, deps, URL, URLSearchParams, crypto, performance, Date: options.Date ?? Date,
+        location, window, deps, URL, URLSearchParams, crypto, performance: options.performance || performance, Date: options.Date ?? Date,
         laosijiPreviewViewport: () => ({sync() {}}),
         document: {
-            createElement: tag => new Element(tag),
+            createElement(tag) {
+                const element = new Element(tag);
+                options.onCreate?.(tag, element);
+                return element;
+            },
             querySelector(selector) {
                 if (options.detail && selector.includes('.movie-panel-info')) return detail;
                 if (selector === 'main, .section') return body;
@@ -250,7 +254,9 @@ test('相邻的加入待看和不感兴趣仍沿用原有行为', () => {
     assert.equal(page.entries().some(card => card.dataset.code === code), false);
     page.control('undo').onclick();
     assert.equal(page.values.get(page.key('saved.' + code)).saved, true);
-    assert.ok(page.button(code, '已加入待看'));
+    assert.equal(page.entries().some(card => card.dataset.code === code), false);
+    page.control('saved').click();
+    assert.ok(page.button(code, '移出待看'));
 });
 
 test('详情原链接可用，选择、撤销和暂停使用独立的类别偏好', () => {
@@ -403,7 +409,7 @@ test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览�
     assert.equal(page.entries().some(card => card.dataset.code === code), false);
     page.control('undo').onclick();
     assert.ok(action('已记录偏好'));
-    assert.ok(page.button(code, '已记录偏好'));
+    assert.equal(page.entries().some(card => card.dataset.code === code), false);
     assert.equal(page.requests(), count);
 });
 
@@ -597,11 +603,11 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(cockpit.hidden, true);
     assert.equal(page.input.focused, true);
     page.control('cockpit').click();
-    assert.equal(get('title').textContent, lastTitle);
-    assert.equal(get('progress').textContent, '2 / 2');
+    assert.equal(get('title').textContent, firstTitle);
+    assert.equal(get('progress').textContent, '1 / 1');
     key('ArrowLeft');
     assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
-    assert.equal(get('title').textContent, lastTitle);
+    assert.equal(get('title').textContent, firstTitle);
     get('previous').click();
     assert.equal(get('title').textContent, firstTitle);
     assert.equal(page.requests(), before);
@@ -701,8 +707,84 @@ test('驾驶舱阻止冷却期重试，解禁后手动重试当前作品并优�
     get('retry').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(calls, [{code: 'ONE-1', priority: true}, {code: 'ONE-1', priority: true}]);
-    assert.match(get('preview').textContent, /整片抽帧拼图/);
+    assert.match(get('preview').textContent, /正在加载预览大图/);
     assert.equal(get('retry').hidden, true);
+});
+
+test('新一批去掉待看和已记偏好的作品，但未处理的新候选仍按已有信号加权', () => {
+    const {model} = rankingPage();
+    const works = new Map([
+        ['A-1', {code:'A-1',url:'/a',tags:['First']}],
+        ['B-2', {code:'B-2',url:'/b',tags:['First','Second']}],
+        ['C-3', {code:'C-3',url:'/c',tags:['Second']}],
+        ['D-4', {code:'D-4',url:'/d',tags:['Unrelated']}],
+        ['E-5', {code:'E-5',url:'/e',tags:['Other branch']}],
+    ]);
+    const data = {event:[], feedback:[{code:'B-2',action:'more'},{code:'C-3',action:'save'},{code:'E-5',action:'save'}],
+        saved:[{code:'A-1',saved:true},{code:'C-3',saved:false}], limit:6};
+    const ranked = model.rank(works, new Map(), [], data, () => false, () => 0);
+    assert.deepEqual([...ranked.map(item => item.code)].sort(), ['C-3','D-4']);
+    assert.match(ranked.find(item => item.code === 'C-3').reasons.join(' '), /请求多推荐类似/);
+    assert.doesNotMatch(ranked.find(item => item.code === 'D-4').reasons.join(' '), /请求多推荐类似|加入待看/);
+});
+
+test('滚轮只在画面边界换片，中途滚图和触控板惯性不穿透到下一部', () => {
+    let time = 1000;
+    const page = rankingPage(['FIRST-1','MID-2','LAST-3'], {performance:{now:()=>time}});
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const modal = page.body.children.at(-1);
+    const get = name => modal.controls.get(name);
+    const panel = get('picture');
+    panel.scrollHeight = 2000; panel.clientHeight = 500; panel.scrollTop = 400;
+    function wheel(deltaY, wait = 0, opts = {}) {
+        time += wait;
+        let prevented = false;
+        panel.handlers.get('wheel')({deltaY, deltaX:0, deltaMode:0, cancelable:true,
+            preventDefault() { prevented = true; }, ...opts});
+        return prevented;
+    }
+    assert.equal(wheel(110), false);
+    panel.scrollTop = 1500;
+    assert.equal(wheel(110, 25), true);
+    assert.match(get('title').textContent, /^FIRST-1/);
+    wheel(30, 200); wheel(50, 20);
+    assert.match(get('title').textContent, /^MID-2/);
+    panel.scrollTop = 1500;
+    wheel(150, 50);
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(wheel(150, 500, {ctrlKey:true}), false);
+    wheel(150);
+    assert.match(get('title').textContent, /^LAST-3/);
+    panel.scrollTop = 0;
+    wheel(-150, 500);
+    assert.match(get('title').textContent, /^MID-2/);
+});
+
+test('大图加载期间留封面，切片后迟到的上一张图不能覆盖当前作品', async () => {
+    const images = [];
+    const page = rankingPage(['FIRST-1','NEXT-2'], {
+        noPreview:true, cover:'https://example.invalid/cover.png',
+        onCreate(tag, el) { if (tag === 'img') images.push(el); },
+        warmPreview: async code => ({url:'https://example.invalid/' + code + '.png'}),
+    });
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const get = name => page.body.children.at(-1).controls.get(name);
+    const slot = get('picture');
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    await flush();
+    assert.equal(slot.dataset.kind, 'cover');
+    assert.equal(slot.getAttribute('aria-busy'), 'true');
+    const first = images.find(img => img.src === 'https://example.invalid/FIRST-1.png');
+    get('next').click();
+    await flush();
+    const next = images.find(img => img.src === 'https://example.invalid/NEXT-2.png');
+    first.onload();
+    assert.equal(slot.dataset.kind, 'cover');
+    assert.equal(slot.getAttribute('aria-busy'), 'true');
+    next.onload();
+    assert.equal(slot.firstElementChild, next);
+    assert.equal(slot.dataset.kind, 'sheet');
+    assert.equal(slot.getAttribute('aria-busy'), 'false');
 });
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {

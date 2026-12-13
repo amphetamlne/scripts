@@ -150,9 +150,18 @@ const laosijiRecommendations = (() => {
             .map(name => ({ group, name, weight, key: `${group}:${group === 'tag' ? categoryKey(name) : name.toLowerCase()}` })));
     }
 
+    function activeSaved(data) {
+        const saved = new Map((data.feedback || []).filter(item => item.action === 'save')
+            .map(item => [item.code, { ...item, saved: true }]));
+        for (const item of data.saved || []) saved.set(item.code, item);
+        return [...saved.values()].filter(item => item.saved);
+    }
+
     function rank(works, library, favorites, data, isBlocked, random = Math.random) {
         const now = Date.now();
         const feedback = new Map(data.feedback.map(item => [item.code, item]));
+        const saved = activeSaved(data);
+        const savedCodes = new Set(saved.map(item => item.code));
         const affinity = new Map();
         const evidence = new Map();
         const exposure = new Map();
@@ -205,14 +214,14 @@ const laosijiRecommendations = (() => {
         for (const name of favorites) affinity.set(name, (affinity.get(name) || 0) + 4);
         if (data.current) learn(data.current, 5, '当前页面');
         for (const item of feedback.values()) {
-            if (!isBlocked(works.get(item.code))) {
+            if (item.action !== 'save' && !isBlocked(works.get(item.code))) {
                 if (item.action && item.updatedAt > now - 21 * day) strong.add(item.code);
                 learn(works.get(item.code), { save: 5, more: 5, watched: 1.5 }[item.action],
                     { save: '加入待看', more: '请求多推荐类似', watched: '标记已看' }[item.action]);
             }
         }
-        for (const item of data.saved || []) {
-            if (item.saved && !isBlocked(works.get(item.code))) {
+        for (const item of saved) {
+            if (!isBlocked(works.get(item.code))) {
                 if (item.updatedAt > now - 21 * day) strong.add(item.code);
                 learn(works.get(item.code), 5, '加入待看');
             }
@@ -249,7 +258,7 @@ const laosijiRecommendations = (() => {
             const flags = library.get(work.code);
             const activity = observed.get(work.code);
             if (!work.url || isBlocked(work) || flags?.blocked || flags?.watched || activity?.completed
-                || ['dismiss', 'watched'].includes(feedback.get(work.code)?.action) || data.excluded?.has(work.code)) continue;
+                || savedCodes.has(work.code) || ['more', 'dismiss', 'watched'].includes(feedback.get(work.code)?.action) || data.excluded?.has(work.code)) continue;
             const related = features(work).map(feature => ({
                 ...feature, value: Math.tanh((affinity.get(feature.key) || 0) / 5) * feature.weight,
             })).sort((first, second) => second.value - first.value);
@@ -550,7 +559,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, activeSaved, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();

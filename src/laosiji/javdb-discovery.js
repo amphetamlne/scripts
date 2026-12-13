@@ -1,4 +1,4 @@
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readCachedPreview, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
@@ -955,11 +955,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         get('cockpit').hidden = get('refresh').hidden = nativeOnly;
         if (!home || shelf.open) model.rememberWorks(current?.code ? [...listed, current] : listed, epoch);
         const data = model.collectData(epoch);
-        const savedByCode = new Map(data.feedback.filter(item => item.action === 'save')
-            .map(item => [item.code, { ...item, saved: true }]));
-        for (const item of data.saved) savedByCode.set(item.code, item);
+        data.saved = model.activeSaved(data);
         data.feedback = data.feedback.filter(item => item.action !== 'save');
-        data.saved = [...savedByCode.values()].filter(item => item.saved);
         const works = new Map(data.work.map(work => [work.code, work]));
         const flags = favoritesFrom(state, works);
         const savedCodes = new Set(data.saved.map(item => item.code));
@@ -1139,7 +1136,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             onClose: scheduleRefresh,
             undoFeedback,
             feedbackTicket: () => lastFeedback,
-            openTools,
+            openTools, shortcutGroups,
             decorateCard(host, work) {
                 let footer = host.querySelector('.laosiji-list-preferences');
                 if (!footer) {

@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, openTools, decorateCard, writeFeedback, undoFeedback, feedbackTicket, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, openTools, shortcutGroups, decorateCard, writeFeedback, undoFeedback, feedbackTicket, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -7,21 +7,29 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         #laosiji-recommendation-cockpit[hidden],#laosiji-recommendation-cockpit [hidden]{display:none!important}
         #laosiji-recommendation-cockpit{position:fixed;inset:0;z-index:10000090;background:#11151b;color:#edf1f6;
             display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;overflow:auto;padding:clamp(10px,2.5vw,32px);gap:10px}
-        #laosiji-recommendation-cockpit[data-mode="preview"] {
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) {
             grid-template: "head head" auto "media info" minmax(0,1fr) "foot foot" auto / minmax(0,1fr) clamp(210px,20vw,320px);
             padding:clamp(8px,1.2vw,20px);overflow:hidden;gap:8px 14px;
         }
-        #laosiji-recommendation-cockpit[data-mode="preview"] header {grid-area:head}
-        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-media {grid-area:media;min-height:0}
-        #laosiji-recommendation-cockpit[data-mode="preview"] footer {grid-area:foot}
-        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-info {grid-area:info;min-height:0;overflow:auto;overscroll-behavior:contain;box-sizing:border-box}
-        #laosiji-recommendation-cockpit[data-mode="preview"] :is(header,footer,.rec-cockpit-media,.rec-cockpit-info) {width:100%;min-width:0}
-        #laosiji-recommendation-cockpit[data-mode="preview"][data-info="closed"] {
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) header {grid-area:head}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .rec-cockpit-media {grid-area:media;min-height:0}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) footer {grid-area:foot}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .rec-cockpit-info {grid-area:info;min-height:0;overflow:auto;overscroll-behavior:contain;box-sizing:border-box}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) :is(header,footer,.rec-cockpit-media,.rec-cockpit-info) {width:100%;min-width:0}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"])[data-info="closed"] {
             grid-template: "head" auto "media" minmax(0,1fr) "foot" auto / minmax(0,1fr);
         }
-        #laosiji-recommendation-cockpit[data-mode="preview"][data-info="closed"] .rec-cockpit-info {display:none}
-        #laosiji-recommendation-cockpit .rec-cockpit-info {width:min(100%,1060px);margin:0 auto;min-width:0;overflow-wrap:anywhere}
-        #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-tools {padding:4px;gap:5px}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"])[data-info="closed"] .rec-cockpit-info {display:none}
+        #laosiji-recommendation-cockpit .rec-cockpit-info {width:min(100%,1060px);margin:0 auto;min-width:0;overflow-wrap:anywhere;
+            display:flex;flex-direction:column;gap:6px}
+        #laosiji-recommendation-cockpit .rec-cockpit-shortcuts {margin-top:auto;border-top:1px solid #424b5b;padding:8px 0}
+        #laosiji-recommendation-cockpit .rec-cockpit-shortcuts div {display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+        #laosiji-recommendation-cockpit .rec-cockpit-shortcuts a {text-decoration:none;display:inline-flex;align-items:center;font-size:.85rem}
+        #laosiji-recommendation-cockpit .rec-cockpit-shortcuts summary {cursor:pointer;margin-top:6px}
+        #laosiji-recommendation-cockpit .rec-cockpit-picture {overscroll-behavior:contain}
+        #laosiji-recommendation-cockpit .rec-cockpit-picture[aria-busy=true] {background:#10151b}
+        #laosiji-recommendation-cockpit .rec-cockpit-picture[aria-busy=true] img {opacity:.72}
+        #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .rec-cockpit-tools {padding:4px;gap:5px}
         #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-picture:focus-visible {outline:2px solid #a7e2d2;outline-offset:-2px}
         #laosiji-recommendation-cockpit[data-mode="preview"] img.rec-cockpit-sheet {width:100%;height:auto;max-height:none}
         #laosiji-recommendation-cockpit header,#laosiji-recommendation-cockpit footer{width:min(100%,1060px);margin:0 auto;
@@ -78,19 +86,20 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             #laosiji-recommendation-cockpit .rec-cockpit-tools{justify-content:flex-start}
         }
         @media(max-width:800px){
-            #laosiji-recommendation-cockpit[data-mode="preview"]:not([data-info="closed"]) {
+            #laosiji-recommendation-cockpit [data-cockpit="wheel-tip"] {display:none}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]):not([data-info="closed"]) {
                 grid-template: "head" auto "media" minmax(0,1fr) "foot" auto / minmax(0,1fr);
             }
-            #laosiji-recommendation-cockpit[data-mode="preview"] header>.rec-cockpit-heading {display:none}
-            #laosiji-recommendation-cockpit[data-mode="preview"] header {display:grid;justify-content:stretch;gap:4px}
-            #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-nav {gap:4px}
-            #laosiji-recommendation-cockpit[data-mode="preview"] button,
-            #laosiji-recommendation-cockpit[data-mode="preview"] .button {font-size:.875rem;padding-inline:6px}
-            #laosiji-recommendation-cockpit[data-mode="preview"] .rec-cockpit-info {
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) header>.rec-cockpit-heading {display:none}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) header {display:grid;justify-content:stretch;gap:4px}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .rec-cockpit-nav {gap:4px}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) button,
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .button {font-size:.875rem;padding-inline:6px}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) .rec-cockpit-info {
                 grid-area:media;align-self:end;justify-self:stretch;max-height:75%;z-index:1;
                 padding:10px;border:1px solid #424b5b;border-radius:6px;background:#11151b;
             }
-            #laosiji-recommendation-cockpit[data-mode="preview"][data-info="auto"] .rec-cockpit-info {display:none}
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"])[data-info="auto"] .rec-cockpit-info {display:none}
         }
         </style>
         <header>
@@ -117,6 +126,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <button data-cockpit="frame-next" type="button" hidden>下一张图</button>
                 <button data-cockpit="external" type="button" hidden>查找三源预览</button>
                 <button data-cockpit="retry" type="button" hidden>手动重试</button>
+                <small data-cockpit="wheel-tip">滚轮换片 · 长图到边界后再滚</small>
             </div>
         </section>
         <aside id="laosiji-cockpit-info" class="rec-cockpit-info" aria-label="作品信息">
@@ -133,6 +143,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <button data-cockpit="boards" type="button" hidden>读取站内榜单</button>
                 <span data-cockpit="rating"></span>
             </div>
+            <nav class="rec-cockpit-shortcuts" data-cockpit="shortcuts" aria-label="本片快捷跳转" hidden></nav>
         </aside>
         <footer>
             <div class="rec-cockpit-footer-bar">
@@ -171,6 +182,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let dismissed;
     let noticeTicket;
     let visibleMediaUrl = '';
+    let pictureRequest;
     let cursor = -1;
     let current;
     let frameIndex = 0;
@@ -194,13 +206,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     function updateInfoToggle() {
         const button = get('info-toggle');
         const open = root.dataset.info === 'open' || (root.dataset.info === 'auto' && !narrow?.matches);
-        button.hidden = mode !== 'preview';
-        button.setAttribute('aria-expanded', String(mode === 'preview' && open));
+        button.hidden = !current;
+        button.setAttribute('aria-expanded', String(Boolean(current && open)));
         button.textContent = open ? '隐藏作品信息' : '显示作品信息';
     }
     narrow?.addEventListener('change', updateInfoToggle);
     get('info-toggle').onclick = () => {
-        if (mode !== 'preview') return;
+        if (!current) return;
         root.dataset.info = get('info-toggle').getAttribute('aria-expanded') === 'true' ? 'closed' : 'open';
         updateInfoToggle();
     };
@@ -345,53 +357,65 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function picture(url, sheet = false, fallback = false) {
         const view = get('picture');
-        visibleMediaUrl = url || '';
-        view.replaceChildren();
-        view.dataset.zoom = '0';
-        view.dataset.kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
-        get('sheet-progress').hidden = true;
-        get('sheet-progress').value = 0;
+        const request = {};
+        pictureRequest = request;
+        const alive = () => pictureRequest === request && !root.hidden;
         const zoom = get('zoom');
-        zoom.hidden = !url || !fallback;
-        zoom.setAttribute('aria-pressed', 'false');
-        if (!url) return;
         const cached = imageCache.get(url);
-        const image = cached || document.createElement('img');
+        const image = url ? cached || document.createElement('img') : null;
+        const defer = Boolean(sheet && image && !cached);
+        const progress = !fallback && progressByWork.get(current?.code);
+        function paint() {
+            if (!alive()) return;
+            visibleMediaUrl = url || '';
+            view.replaceChildren(...(image ? [image] : []));
+            view.dataset.zoom = '0';
+            view.dataset.kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
+            view.scrollTop = 0;
+            view.setAttribute('aria-busy', 'false');
+            zoom.hidden = !url || !fallback;
+            zoom.setAttribute('aria-pressed', 'false');
+            get('sheet-progress').hidden = true;
+            get('sheet-progress').value = 0;
+        }
+        function ready() {
+            if (!alive()) return;
+            if (defer) paint();
+            if (!fallback) mediaReady = true;
+            if (progress?.url === url) view.scrollTop = progress.top;
+            if (sheet) get('preview').textContent = '整片抽帧拼图 · 可向下滚动';
+            updateSheetProgress();
+            imageCache.delete(url);
+            imageCache.set(url, image);
+            if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
+        }
+        if (!defer) paint();
+        else {
+            view.setAttribute('aria-busy', 'true');
+            get('preview').textContent = '正在加载预览大图…';
+        }
+        if (!image) return;
         image.alt = sheet ? '整片抽帧预览图' : fallback ? '作品封面' : `剧照 ${frameIndex + 1} / ${previews.length}`;
         image.draggable = false;
         image.classList.toggle('rec-cockpit-sheet', sheet);
         image.classList.toggle('rec-cockpit-cover', fallback);
         image.referrerPolicy = 'no-referrer';
-        const progress = !fallback && progressByWork.get(current?.code);
-        const restore = () => {
-            if (!view.contains(image) || fallback) return;
-            mediaReady = true;
-            if (progress?.url === url) view.scrollTop = progress.top;
-            updateSheetProgress();
-        };
-        image.onload = () => {
-            restore();
-            imageCache.delete(url);
-            imageCache.set(url, image);
-            if (imageCache.size > 8) imageCache.delete(imageCache.keys().next().value);
-        };
+        image.onload = ready;
         image.onerror = () => {
-            if (!view.contains(image)) return;
+            if (!alive()) return;
+            view.setAttribute('aria-busy', 'false');
             if (!fallback) {
-                get('preview').textContent = '这张图加载失败';
+                get('preview').textContent = '预览图片加载失败';
                 get('external').hidden = !!warmPreview;
             }
+            // Keep the already painted cover if the preview itself failed.
+            if (defer && view.dataset.kind === 'cover' && view.children.length) return;
             if (!fallback && current?.cover && current.cover !== url) picture(current.cover, false, true);
-            else {
-                view.replaceChildren();
-                zoom.hidden = true;
-            }
+            else { view.replaceChildren(); zoom.hidden = true; }
             updateSheetProgress();
         };
-        view.append(image);
-        view.scrollTop = 0;
         if (!cached) image.src = url;
-        else restore();
+        else ready();
     }
 
     function updateSheetProgress() {
@@ -471,12 +495,57 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (decorateCard && work && mode !== 'tools') decorateCard(get('card-meta'), work);
     }
 
+    function renderShortcuts(work) {
+        const area = get('shortcuts');
+        const groups = [];
+        for (const group of work ? shortcutGroups?.(work.code) || [] : []) {
+            const links = [];
+            for (const item of group.items || []) {
+                try {
+                    const url = new URL(item.url);
+                    if (url.protocol !== 'https:' || url.username || url.password || !item.label) continue;
+                    links.push({ label: item.label, url: url.href });
+                } catch {}
+            }
+            if (links.length) groups.push({ label: group.label, links });
+        }
+        area.hidden = !groups.length;
+        const signature = JSON.stringify(groups);
+        if (area.dataset.signature === signature) return;
+        area.dataset.signature = signature;
+        const makeLink = ({label, url}) => {
+            const link = document.createElement('a');
+            link.className = 'button';
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = label;
+            return link;
+        };
+        const title = document.createElement('strong');
+        title.textContent = '本片快捷跳转';
+        const main = document.createElement('div');
+        main.append(...groups.map(group => makeLink(group.links[0])));
+        const more = groups.filter(group => group.links.length > 1).map(({label, links}) => {
+            const panel = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = '更多' + label;
+            const extra = document.createElement('div');
+            extra.append(...links.slice(1).map(makeLink));
+            panel.append(summary, extra);
+            return panel;
+        });
+        area.replaceChildren(...(groups.length ? [title, main, ...more] : []));
+    }
+
     function show(work, { retry = false } = {}) {
         if (mode === 'tools' && work?.code !== current?.code) {
             mode = 'preview';
             clearTools();
         }
         savePosition();
+        pictureRequest = null;
+        get('picture').setAttribute('aria-busy', 'false');
         rememberDwell();
         clearTimeout(exposureTimer);
         current = work || null;
@@ -513,6 +582,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('native-tools').hidden = mode !== 'tools';
         get('picture').hidden = get('media-actions').hidden = mode === 'tools';
         syncCardMeta(work);
+        renderShortcuts(work);
+        get('wheel-tip').hidden = !work || mode === 'tools';
         get('preview').textContent = !work ? '' : mode === 'preview' ? '三源预览已优先排队…' : '往右翻看这部的预览';
         get('title').textContent = work ? `${work.code} ${work.title || ''}` : '';
         const categories = decorateCard ? [] : model.categoryNames(work?.tags || []).slice(0, 3);
@@ -608,6 +679,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     function close() {
         if (root.hidden) return;
         savePosition();
+        pictureRequest = null;
+        get('picture').setAttribute('aria-busy', 'false');
         rememberDwell();
         const returnToCard = anchorSession?.restore;
         current = null;
@@ -750,6 +823,32 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     get('mode-card').onclick = () => setMode('card');
     get('mode-tools').onclick = () => setMode('tools');
     const picturePanel = get('picture');
+    let lastWheel = -Infinity, lastTurn = -Infinity, wheelTotal = 0, wheelDirection = 0, wheelHeld = false;
+    picturePanel.addEventListener('wheel', event => {
+        if (root.hidden || !current || mode === 'tools' || event.ctrlKey || event.shiftKey
+            || !event.deltaY || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+        const now = performance.now();
+        const direction = Math.sign(event.deltaY);
+        if (now - lastWheel > 160 || direction !== wheelDirection) { wheelTotal = 0; wheelHeld = false; }
+        lastWheel = now;
+        wheelDirection = direction;
+        const max = picturePanel.scrollHeight - picturePanel.clientHeight;
+        const canScroll = max > 3 && (direction > 0 ? picturePanel.scrollTop < max - 3 : picturePanel.scrollTop > 3);
+        if (canScroll) {
+            wheelTotal = 0;
+            wheelHeld = true;
+            return; // Keep native scroll, including the gesture that first hits an edge.
+        }
+        if (!event.cancelable) return;
+        event.preventDefault();
+        if (wheelHeld || now - lastTurn < 400 || !history[cursor + direction]) return;
+        wheelTotal += Math.abs(event.deltaY) * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 80 : 1);
+        if (wheelTotal < 72) return;
+        wheelHeld = true;
+        lastTurn = now;
+        cursor += direction;
+        show(history[cursor]);
+    }, { passive:false });
     picturePanel.addEventListener('scroll', updateSheetProgress, { passive:true });
     window.addEventListener('resize', updateSheetProgress, { passive:true });
     get('zoom').onclick = () => {
