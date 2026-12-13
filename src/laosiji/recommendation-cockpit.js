@@ -247,7 +247,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const continued = new Set(), consumedPages = new Set();
     const feedBatchSize = 8, forwardBuffer = 3;
     let feedHref = '', feedTask, feedEpoch = 0, feedAutoPaused = false, feedDry = false;
-    let feedOffset = 0, autoAt = '', wantNext = null, feedHint = '';
+    let autoAt = '', wantNext = null, feedHint = '';
     const continuous = () => Boolean(context && !anchorSession?.native && !anchorSession?.library && !anchorSession?.pending
         && model.config().enabled && model.browseOptions().continuous);
 
@@ -1162,7 +1162,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (continuous()) get('batch-status').textContent = feedTask ? '正在接下一批推荐…'
                 : feedHint || (canContinue ? '可继续加载推荐' : '当前来源已没有更多符合偏好的作品');
         }
-        get('progress').textContent = history.length ? (feedOffset + cursor + 1) + ' / ' + (feedOffset + history.length) : '0 / 0';
+        get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
     }
 
     function refreshBatch(retained) {
@@ -1226,14 +1226,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (batch.length) {
                 history.push(...batch);
                 feedDry = false;
-                // Retain recent back/undo navigation, not an ever-growing rendered queue.
-                if (cursor > 32) {
-                    const trim = cursor - 16;
-                    for (const old of history.splice(0, trim)) pastBatches.add(old.code);
-                    feedOffset += trim;
-                    cursor -= trim;
-                    if (wantNext) wantNext.cursor -= trim;
-                }
+                // Preserve navigation for the whole current sequence. trimWindow()
+                // independently keeps only nearby media, not a decoded image per entry.
                 const proceed = wantNext && wantNext.code === current?.code && wantNext.cursor === cursor;
                 wantNext = null;
                 if (proceed || cursor < 0) {
@@ -1680,7 +1674,6 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 continued.clear();
                 consumedPages.clear();
                 feedHref = personalized ? recommendationNext?.() || '' : '';
-                feedOffset = 0;
                 feedHint = '';
                 feedAutoPaused = false;
                 warmResults.clear();
@@ -1698,7 +1691,6 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (anchorSession) {
                 if (personalized) {
                     // A fresh action on a specific card starts a new sequence at that card.
-                    feedOffset = 0;
                     pastBatches.clear();
                 }
                 history.splice(0, history.length, ...anchorSession.order);

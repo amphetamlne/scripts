@@ -1095,3 +1095,26 @@ test('active preview filter rechecks previous misses after cache is populated by
     page.runTimer();
     assert.equal(first.classList.contains('laosiji-result-filtered'),false);
 });
+
+test('continuous recommendations can rewind to the first item after many additions', async () => {
+    const codes = Array.from({length: 57}, (_, index) => 'LONG-' + String(index + 1).padStart(2, '0'));
+    const page = rankingPage(codes, {continuous:true});
+    page.control('cockpit').click();
+    const cockpit = page.body.children[0], get = name => cockpit.controls.get(name);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    const visited = [];
+    for (let i = 0; i<codes.length; i++) {
+        await tick();
+        visited.push(get('title').textContent);
+        if (i+1<codes.length) get('next').click();
+    }
+    assert.equal(new Set(visited).size,57);
+    assert.equal(get('progress').textContent,'57 / 57');
+    for (let i = codes.length-2; i>=0; i--) {
+        assert.equal(get('previous').disabled,false,'cannot stop before returning to '+visited[i]);
+        get('previous').click();
+        assert.equal(get('title').textContent,visited[i]);
+    }
+    assert.equal(get('progress').textContent,'1 / 57');
+    assert.equal(get('previous').disabled,true);
+});

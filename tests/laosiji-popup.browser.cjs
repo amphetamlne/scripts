@@ -924,6 +924,34 @@ async function run(browser) {
     assert.equal(await previewFilter.getAttribute('aria-pressed'),'true');
     assert.equal(await page.url(),indexPage);
     assert.equal(requests.length,indexBefore);
+    const longQueuePage = origin + '/search?q=long-sequence';
+    documents.set(longQueuePage, chartCards(...range(101,49)));
+    await visit(longQueuePage);
+    const beforeLongQueue = requests.length;
+    await page.locator('[data-rec="cockpit"]').click();
+    const loop = await cockpit.evaluate(async root => {
+        const grab = key => root.querySelector('[data-cockpit="' + key + '"]');
+        const tick = () => new Promise(resolve => setTimeout(resolve,0));
+        const send = key => grab('picture').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+        const titles = [];
+        for (let n=0; n<49; n++) {
+            await tick(); titles.push(grab('title').textContent);
+            if (n<48) send('ArrowRight');
+        }
+        const tail = grab('progress').textContent;
+        const reversed = [];
+        for (let n=0; n<48; n++) {
+            send('ArrowLeft'); await tick(); reversed.push(grab('title').textContent);
+        }
+        return {titles,reversed,tail,head:grab('progress').textContent};
+    });
+    assert.equal(new Set(loop.titles).size,49);
+    assert.equal(loop.tail,'49 / 49');
+    assert.equal(loop.head,'1 / 49');
+    assert.deepEqual(loop.reversed,loop.titles.slice(0,-1).reverse());
+    assert.equal(requests.length,beforeLongQueue);
+    assert.equal(await page.url(),longQueuePage);
+    await page.keyboard.press('Escape');
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 
