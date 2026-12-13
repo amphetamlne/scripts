@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.46
+// @version      3.5.47
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -455,6 +455,34 @@ function laosijiWebTheater(site) {
 laosijiWebTheater(laosijiPlaybackSite(location));
 
 // Foreground and warmup share one guarded slot. Priority changes order, never the transport or cooldown.
+function laosijiPreviewReferencePath(value) {
+    try {
+        const path = new URL(value, 'https://preview-reference.invalid').pathname;
+        try { return decodeURIComponent(path); } catch { return path; }
+    } catch { return ''; }
+}
+
+function laosijiPreviewCodeMatches(value, code) {
+    const normalize = text => String(text || '').normalize('NFKC').replace(/[‐‑‒–—−]/g, '-');
+    const expected = normalize(code).trim();
+    const fc2 = /^(?:fc2[-_\s]*(?:ppv[-_\s]*)?)?(\d{6,9})$/i.exec(expected);
+    let pattern;
+    if (fc2) pattern = '(?:fc2[-_\\s]*(?:ppv[-_\\s]*)?)?' + fc2[1];
+    else {
+        const parts = expected.split(/[-_\s]+/);
+        if (!parts.length || parts.length > 4 || !/^\d+[a-z]?$/i.test(parts.at(-1))
+            && !/^[a-z][a-z\d]*?\d+[a-z]?$/i.test(expected)) return false;
+        if (parts.some(part => !/^[a-z\d]{1,20}$/i.test(part))) return false;
+        const compact = parts.length === 1 && /^([a-z]+)(\d+[a-z]?)$/i.exec(expected);
+        if (compact) pattern = compact[1] + '[-_\\s]*' + compact[2];
+        else pattern = parts.reduce((result, part, idx) => {
+            if (!idx) return part;
+            return result + (/^\d+$/.test(parts[idx - 1]) && /^\d/.test(part) ? '[-_\\s]+' : '[-_\\s]*') + part;
+        }, '');
+    }
+    return new RegExp('(?:^|[^a-z0-9])' + pattern + '(?![a-z0-9])', 'i').test(normalize(value));
+}
+
 function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load, makeBackground, wait = delay => new Promise(done => setTimeout(done, delay)) }) {
     const inFlight = new Map(), jobs = [];
     let active = null, nextStart = 0, priorityOrder = 0, sourceCursor = 0;

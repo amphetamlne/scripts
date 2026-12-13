@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const artifact = fs.readFileSync(path.join(__dirname, '..', 'laosiji-new.js'), 'utf8');
-const start = artifact.indexOf('function laosijiPreviewLoader(');
+const start = artifact.indexOf('function laosijiPreviewReferencePath(');
 const end = artifact.indexOf('const laosijiRecommendations =', start);
 assert.ok(start >= 0 && end > start);
 const { laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewIntent } =
@@ -404,4 +404,63 @@ test('known nonbufferable image uses no wire slot or 1200ms pacing budget; serve
     assert.equal(paused.onDemandOnly,undefined);
     assert.equal(paused.blocked,true);
     assert.equal(now,2200);
+});
+
+test('three-source lookup rejects neighboring numbers and does not identify detail pages from related entries', () => {
+    const a=artifact.indexOf('const nr={sources:');
+    const b=artifact.indexOf(';const laosijiLoadPreview=',a);
+    assert.ok(a>=0 && b>a);
+    const nr=vm.runInNewContext(artifact.slice(start,end) + artifact.slice(a,b) + ';nr', {
+        URL, Blob, AbortController, AbortSignal, setTimeout,
+        ue:{getFc2Number(value){return /^(?:fc2[\s_-]*(?:ppv[\s_-]*)?)?(\d{6,9})$/i.exec(value)?.[1];}},
+    });
+    const wrong={href:'/movie/fix-1000-next',text:'FIX-1000'};
+    const right={href:'/movie/fix100-good',text:'FIX-100'};
+    assert.equal(nr.pickMatchingDetailLink([wrong,right],'FIX-100'),right);
+    assert.equal(nr.isCodeMatched('prefixfix-100', 'FIX-100'), false);
+    assert.equal(nr.isCodeMatched('FIX－100 Preview', 'FIX-100'), true);
+    assert.equal(nr.isCodeMatched('/poster/A9Test-123_sample.jpg', 'A9TEST-123'), true);
+    assert.equal(nr.isJavfreePreviewImage('https://img.fixture.invalid/fix-1000-1080p.jpg','FIX-100'),false);
+    assert.equal(nr.isJavfreePreviewImage('https://img.fixture.invalid/fix-100-1080p.jpg','FIX-100'),true);
+    assert.equal(nr.isCodeMatched('/movie/FC2PPV1234567_some', '1234567'),true);
+    assert.equal(nr.isCodeMatched('/movie/FC2PPV12345678_some', '1234567'),false);
+    assert.equal(nr.isCodeMatched('123456-789 sample', '123456-789'), true);
+    const fake = (title,heading) => ({
+        querySelector(sel) { return {textContent:sel==='title'?title:heading}; },
+        querySelectorAll() { return [{textContent:'Related: FIX-100'}]; },
+        body:{textContent:'Related: FIX-100'},
+    });
+    assert.equal(nr.isDetailMatched(fake('FIX-1000', 'FIX-1000'), 'https://fixture.invalid/movie/item-0?searchTerm=FIX-100','FIX-100'),false);
+    assert.equal(nr.isDetailMatched(fake('Fixture feature', 'FIX 100'), 'https://fixture.invalid/movie/item-0','FIX-100'),true);
+});
+
+test('JavStore fetches the exact result, not the first partial or a lookalike host', async () => {
+    const a=artifact.indexOf('const nr={sources:');
+    const b=artifact.indexOf(';const laosijiLoadPreview=',a);
+    const callLog=[];
+    class FixtureParser {
+        parseFromString(body) {
+            if (body==='search') return {
+                querySelectorAll:()=>[
+                    'https://lookalikejavstore.net/fix-100.html',
+                    '/something-fix-1000.html',
+                    '/2026/fixture-fix100.html',
+                ].map(href=>({getAttribute:()=>href})),
+            };
+            return {
+                querySelector:sel=>sel==='title'?{textContent:'FIX-100'}:null,
+                querySelectorAll:()=>[{textContent:'CLICK HERE',href:'https://img.fixture.invalid/fix-100.webp'}],
+            };
+        }
+    }
+    const nr=vm.runInNewContext(artifact.slice(start,end) + artifact.slice(a,b) + ';nr', {
+        URL, Blob, AbortController, AbortSignal, setTimeout,
+        ue:{getFc2Number:()=>''}, st:()=>{}, DOMParser:FixtureParser,
+    });
+    const result=await nr.javstore('FIX-100', async url=>{
+        callLog.push(url);
+        return {responseText:url.includes('?q=')?'search':'detail'};
+    });
+    assert.equal(result,'https://img.fixture.invalid/fix-100.webp');
+    assert.deepEqual(callLog,['https://javstore.net/search?q=FIX-100','https://javstore.net/2026/fixture-fix100.html']);
 });
