@@ -315,6 +315,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (timing.source) fields.push(`图片来源：${timing.source}`);
         if (timing.lookupQueue != null) fields.push(`查址任务排队 ${timing.lookupQueue} ms`);
         if (timing.imageQueue != null) fields.push(`图片任务排队 ${timing.imageQueue} ms`);
+        if (timing.lookupPacing > 0) fields.push(`查址任务控速等待 ${timing.lookupPacing} ms`);
+        if (timing.imagePacing > 0) fields.push(`图片任务控速等待 ${timing.imagePacing} ms`);
         if (timing.address != null) fields.push(`查址（含排队）${timing.address} ms`);
         if (timing.ready != null) {
             if (timing.address != null && timing.path !== '站内剧照') {
@@ -328,6 +330,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (timing?.path === '查找三源' && timing.address == null) {
             timing.address = Math.round(performance.now() - timing.start);
             if (Number.isFinite(result?.queueMs)) timing.lookupQueue = result.queueMs;
+            if (Number.isFinite(result?.pacingMs)) timing.lookupPacing = result.pacingMs;
             showTiming();
         }
     }
@@ -647,7 +650,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function primePreview(code, foreground, retry = false) {
         const existing = warmResults.get(code);
-        if (existing?.result?.url) return existing.task;
+        if (existing?.result?.url) return Promise.resolve({url:existing.result.url,source:existing.result.source});
         if (existing && !foreground && !existing.foreground) return existing.task;
         const stillAhead = () => preloadPreview ? preheatIncludes(code) : !root.hidden && !document.hidden && model.config().enabled
             && model.browseOptions().preheat && history.slice(cursor,cursor + 6).some(work => work.code === code);
@@ -734,7 +737,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const existing = warmedImages.get(code);
         if (existing?.source === url && existing.result && !existing.result.blocked
             && (existing.result.url || !retry && existing.result.onDemandOnly && !(source && !existing.provenance))) {
-            return Promise.resolve(existing.result);
+            const {queueMs,pacingMs,...cached} = existing.result;
+            return Promise.resolve(cached);
         }
         if (existing?.source === url && existing.task && !focused) return existing.task;
         if (existing?.source !== url) discardBuffered(code);
@@ -762,7 +766,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 url: result?.blob ? reusableBuffer(url, entry) || URL.createObjectURL(result.blob) : '',
                 blocked: result?.blocked,
                 retryAt: result?.retryAt, softPause: result?.softPause,
-                onDemandOnly: result?.onDemandOnly, queueMs:result?.queueMs,
+                onDemandOnly: result?.onDemandOnly, queueMs:result?.queueMs, pacingMs:result?.pacingMs,
             };
             syncWarmCount();
             return entry.result;
@@ -828,7 +832,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const currentPane = () => alive() && mode === 'preview';
         const start = async cached => {
             if (!currentPane()) return;
-            if (timing && Number.isFinite(cached?.queueMs)) { timing.imageQueue = cached.queueMs; showTiming(); }
+            if (timing) {
+                if (Number.isFinite(cached?.queueMs)) timing.imageQueue = cached.queueMs;
+                if (Number.isFinite(cached?.pacingMs)) timing.imagePacing = cached.pacingMs;
+                showTiming();
+            }
             if (cached?.blocked) {
                 retryAt = cached.retryAt || 0;
                 softPause = !!cached.softPause;

@@ -168,11 +168,11 @@ async function run(browser) {
                 if (!live() || mode === 'native-fallback' || mode === 'native-no-address') return {};
                 window.fixtureBufferedBytes.push(url);
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
-                return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
+                return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'}), pacingMs:120};
             };
             deps.warmPreview = async code => {
                 if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + (mode === 'shared-preview' && ['TEST-091','TEST-092'].includes(code) ? 'shared' : code) + '.png',
-                    source:code === 'TEST-093' ? 'https://unverified.example/private' : code === 'TEST-02' ? 'projectjav' : 'javfree'};
+                    source:code === 'TEST-093' ? 'https://unverified.example/private' : code === 'TEST-02' ? 'projectjav' : 'javfree', pacingMs:40};
                 if (code === 'TEST-084') await new Promise(resolve => setTimeout(resolve, 1050));
                 return {};
             };
@@ -643,6 +643,7 @@ async function run(browser) {
     const timing = diagnostic.locator('[data-cockpit="preview-timing"]');
     await diagnostic.locator('summary').click();
     assert.match(await timing.textContent(), /图片来源：JavFree.*画面就绪 \d+ ms/);
+    assert.match(await timing.textContent(), /查址任务控速等待 40 ms.*图片任务控速等待 120 ms/);
     assert.doesNotMatch(await timing.textContent(), /https?:/);
     await diagnostic.locator('summary').click();
     assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
@@ -652,6 +653,7 @@ async function run(browser) {
     assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
     assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
     assert.match(await timing.textContent(), /复用已缓存图片.*图片来源：ProjectJAV/);
+    assert.doesNotMatch(await timing.textContent(), /控速等待/);
     assert.deepEqual(requests.slice(bufferStart).filter(url => url.startsWith('https:')), [results]);
     assert.deepEqual(errors, []);
     const sharedPage = origin + '/search?q=shared-preview&type=1';

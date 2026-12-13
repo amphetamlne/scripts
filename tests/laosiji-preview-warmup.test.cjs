@@ -464,3 +464,38 @@ test('JavStore fetches the exact result, not the first partial or a lookalike ho
     assert.equal(result,'https://img.fixture.invalid/fix-100.webp');
     assert.deepEqual(callLog,['https://javstore.net/search?q=FIX-100','https://javstore.net/2026/fixture-fix100.html']);
 });
+
+test('cold lookup/image diagnostics separate task queue and deliberate pacing without changing request times', async () => {
+    let time=1000;
+    const order=[], values=new Map();
+    const RealDate=Date;
+    class Clock extends RealDate { static now() { return time; } }
+    const lib=vm.runInNewContext(artifact.slice(start,end)+'({laosijiPreviewLoader,laosijiPreviewBackground})',{
+        URL,Blob,AbortController,AbortSignal,setTimeout,Date:Clock,
+    });
+    const wait=async ms=>{time+=ms;};
+    const source='https://projectjav.com/';
+    const makeBackground=lib.laosijiPreviewBackground(async url=>{
+        order.push([url,time]);
+        if(url.endsWith('.jpg')){
+            time+=50;
+            return {status:200,ok:true,finalUrl:url,responseHeaders:'Content-Type: image/jpeg',response:new Uint8Array([1,2,3]).buffer};
+        }
+        time+=20;
+        return {status:200,ok:true,finalUrl:url,responseText:'fixture'};
+    },{now:()=>time,wait,loadStop:()=>0,loadPace:()=>0});
+    const get=lib.laosijiPreviewLoader({read:async key=>values.get(key),write:async (key,value)=>{
+        values.set(key,{value,cachedAt:time});
+    },sessionRead:()=>'',sessionWrite(){},sources:()=>['projectjav'],wait,makeBackground,
+        load:async(_source,_code,request)=>{await request(source+'search');await request(source+'detail');return source+'preview.jpg';},
+    });
+    const lookup=await get('NEW-101');
+    assert.equal(lookup.queueMs,0);
+    assert.equal(lookup.pacingMs,1180);
+    const picture=await get.image(lookup.url,()=>true,true,lookup.source);
+    assert.equal(picture.queueMs,0);
+    assert.equal(picture.pacingMs,1180);
+    assert.equal(picture.blob.size,3);
+    assert.deepEqual(order,[[source+'search',1000],[source+'detail',2200],[source+'preview.jpg',3400]]);
+    assert.equal((await get('NEW-101')).pacingMs,undefined,'persistent addresses do not keep prior timings');
+});
