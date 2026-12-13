@@ -6,7 +6,7 @@ const laosijiRecommendations = (() => {
     const javdb = /^(?:www\.)?javdb\d*\.com$/i.test(location.hostname);
     const config = () => GM_getValue(settingsKey, { enabled: false, epoch: 'initial' });
     const browseDefaults = {
-        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, libraryTaste: true,
+        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, libraryTaste: true, continuous: true,
     };
     function browseOptions() {
         const stored = config().browse || {};

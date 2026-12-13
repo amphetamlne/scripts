@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, onBoardLink, decorateCard, readCardTags, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -227,6 +227,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const get = key => root.querySelector(`[data-cockpit="${key}"]`);
     const history = [];
     const pastBatches = new Set();
+    const continued = new Set(), consumedPages = new Set();
+    const feedBatchSize = 8, forwardBuffer = 3;
+    let feedHref = '', feedTask, feedEpoch = 0, feedAutoPaused = false, feedDry = false;
+    let feedOffset = 0, autoAt = '', wantNext = null, feedHint = '';
+    const continuous = () => Boolean(context && !anchorSession?.native && !anchorSession?.pending
+        && model.config().enabled && model.browseOptions().continuous);
+
     const warmResults = new Map();
     const warmedImages = new Map(), windowDone = new Set(), paintedImages = new Map();
     const windowLimit = 10;
@@ -286,7 +293,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         return href && new URL(href).origin === location.origin ? href : '';
     }
 
-    function queuePage(url, valid) {
+    function queuePage(url, valid, strict = false) {
         const run = async () => {
             if (!valid() || Date.now() < siteCooldown) return null;
             await delay(Math.max(0, 850 - (Date.now() - siteStart)));
@@ -296,14 +303,32 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             activeRequest = controller;
             try {
                 const response = await fetch(url, { credentials: 'same-origin',
+                    ...(strict ? {redirect:'error'} : {}),
                     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]) });
-                if ([401, 403, 429].includes(response.status)) {
+                if (response.headers.get('Retry-After') || [401, 403, 429].includes(response.status)) {
                     const raw = response.headers.get('Retry-After');
                     const seconds = /^\d+$/.test(raw || '') ? Number(raw) * 1000 : Date.parse(raw) - Date.now();
                     siteCooldown = Date.now() + Math.max(60000, seconds || 0);
                 }
-                if (!response.ok || !articleUrl(response.url)) return null;
-                return new DOMParser().parseFromString(await response.text(), 'text/html');
+                if (!response.ok || !articleUrl(response.url) || strict && response.url !== url) return null;
+                if (!strict) return new DOMParser().parseFromString(await response.text(), 'text/html');
+                if (Number(response.headers.get('Content-Length')) > 2097152) { await response.body?.cancel(); return null; }
+                const reader = response.body?.getReader();
+                if (!reader) return null;
+                const chunks = new TextDecoder();
+                let html = '', total = 0;
+                try {
+                    for (;;) {
+                        const {value, done} = await reader.read();
+                        if (done) break;
+                        total += value.byteLength;
+                        if (total > 2097152 || !valid()) { await reader.cancel(); return null; }
+                        html += chunks.decode(value, {stream:true});
+                    }
+                } finally { reader.releaseLock(); }
+                const template = document.createElement('template');
+                template.innerHTML = html + chunks.decode();
+                return template.content;
             } catch { return null; }
             finally { if (activeRequest === controller) activeRequest = null; }
         };
@@ -361,8 +386,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         } finally {
             boardBusy = false;
             if (alive() && cache) {
-                const retained = current?.code;
-                refreshBatch(retained);
+                if (continuous() && current) {
+                    feedDry = false;
+                    void refillRecommendations();
+                } else refreshBatch(current?.code);
                 get('feed').textContent = history.length ? '已更新榜单候选' : '未取得可推荐的榜单作品';
                 get('boards').disabled = false;
             }
@@ -837,31 +864,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         retryAt = 0;
         softPause = false;
         for (const button of ['like', 'save', 'dismiss', 'detail', 'rating']) get(button).hidden = !work;
-        get('previous').disabled = cursor <= 0;
-        get('next').disabled = cursor < 0 || cursor + 1 >= history.length;
-        get('batch').disabled = !history.length;
-        get('batch').hidden = !!anchorSession;
+        updateNavigation(work);
         get('save-next').hidden = true;
-        const finish = get('finish-pending');
-        finish.hidden = !work || !anchorSession?.pending;
-        finish.textContent = cursor + 1 < history.length ? '标记已看并继续' : '标记已看';
-        get('end-return').hidden = Boolean(work && cursor + 1 < history.length);
-        const nextPage = get('board-next');
-        const nextHref = anchorSession?.native ? boardNext?.() : '';
-        nextPage.hidden = !work || cursor + 1 < history.length || !nextHref;
-        if (nextHref) {
-            nextPage.href = nextHref;
-            nextPage.onclick = event => {
-                if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onBoardLink?.(nextHref);
-            };
-        }
-        if (!work || cursor + 1 >= history.length) {
-            get('batch-status').hidden = false;
-            get('batch-status').textContent = !work ? (anchorSession?.pending ? '本次待看已处理完' : '当前范围暂无可浏览作品')
-                : anchorSession?.native ? (nextHref ? '当前页已读完，可继续下一页榜单' : '当前页已读完，可返回列表查看更多')
-                    : anchorSession ? '已到当前列表末尾' : '已到本批末尾，可换一批';
-        }
-        get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
         get('feed').textContent = work ? '' : '当前范围暂无可推荐作品';
         root.dataset.mode = mode;
         get('picture').tabIndex = mode === 'preview' ? 0 : -1;
@@ -896,6 +900,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             return item;
         }));
         if (mode !== 'tools') picture(work?.cover, false, true);
+        maybeRefill();
         if (!work) return;
         if (anchorSession?.pending) onPendingPosition?.(work.code);
         get('detail').textContent = mode === 'tools' ? (beforeTools === 'card' ? '返回卡片' : '返回预览') : '站内详情';
@@ -977,20 +982,141 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             : time ? `来源限制访问 · ${time} 后可手动重试；也可先看站内剧照` : '来源查询可重试';
     }
 
+    function updateNavigation(work = current) {
+        const canContinue = continuous() && (!feedDry || !!feedHref || !!feedTask);
+        const nextButton = get('next');
+        nextButton.disabled = (cursor < 0 || cursor + 1 >= history.length) && !canContinue;
+        nextButton.textContent = cursor + 1 >= history.length && continuous() && canContinue ? '继续加载' : '下一部';
+        get('previous').disabled = cursor <= 0;
+        get('batch').disabled = !history.length;
+        get('batch').hidden = !!anchorSession || continuous();
+        get('batch-status').hidden = true;
+        const finish = get('finish-pending');
+        finish.hidden = !work || !anchorSession?.pending;
+        finish.textContent = cursor + 1 < history.length ? '标记已看并继续' : '标记已看';
+        get('end-return').hidden = canContinue || Boolean(work && cursor + 1 < history.length);
+        const nextPage = get('board-next');
+        const nextHref = anchorSession?.native ? boardNext?.() : '';
+        nextPage.hidden = !work || cursor + 1 < history.length || !nextHref;
+        if (nextHref) {
+            nextPage.href = nextHref;
+            nextPage.onclick = event => {
+                if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) onBoardLink?.(nextHref);
+            };
+        }
+        if (!work || cursor + 1 >= history.length) {
+            get('batch-status').hidden = false;
+            get('batch-status').textContent = !work ? (anchorSession?.pending ? '本次待看已处理完' : '当前范围暂无可浏览作品')
+                : anchorSession?.native ? (nextHref ? '当前页已读完，可继续下一页榜单' : '当前页已读完，可返回列表查看更多')
+                    : anchorSession ? '已到当前列表末尾' : '已到本批末尾，可换一批';
+            if (continuous()) get('batch-status').textContent = feedTask ? '正在接下一批推荐…'
+                : feedHint || (canContinue ? '可继续加载推荐' : '当前来源已没有更多符合偏好的作品');
+        }
+        get('progress').textContent = history.length ? (feedOffset + cursor + 1) + ' / ' + (feedOffset + history.length) : '0 / 0';
+    }
+
     function refreshBatch(retained) {
-        const batch = candidates(pastBatches);
+        const limit = continuous() ? Math.max(10, history.length) : 24;
+        const batch = candidates(pastBatches, continued, limit);
         const byCode = new Map(batch.map(work => [work.code, work]));
         const stable = history.map(work => byCode.get(work.code)).filter(Boolean);
         const seen = new Set(stable.map(work => work.code));
-        history.splice(0, history.length, ...[...stable, ...batch.filter(work => !seen.has(work.code))].slice(0, 24));
+        history.splice(0, history.length, ...[...stable, ...batch.filter(work => !seen.has(work.code))].slice(0, limit));
         const position = history.findIndex(work => work.code === retained);
         cursor = history.length ? Math.max(0, position) : -1;
         if (position < 0 && history[cursor]) progressByWork.delete(history[cursor].code);
         show(history[cursor]);
     }
 
+    function refillRecommendations(advance = false) {
+        if (!continuous() || root.hidden) return;
+        if (advance && !wantNext) wantNext = {code:current?.code, cursor};
+        if (feedTask) return;
+        const token = feedEpoch, epoch = model.config().epoch, source = location.pathname + location.search;
+        const alive = () => token === feedEpoch && !root.hidden && model.config().epoch === epoch
+            && source === location.pathname + location.search && continuous();
+        function pick() {
+            const excluded = new Set([...pastBatches, ...history.map(work => work.code)]);
+            return candidates(excluded, continued, feedBatchSize).filter(work => !excluded.has(work.code)).slice(0, feedBatchSize);
+        }
+        const task = Promise.resolve().then(async () => {
+            if (!alive()) return;
+            let batch = pick();
+            const href = feedHref;
+            // Only one real adjacent page per refill; don't scan through non-matching pages.
+            if (!batch.length && href && (!feedAutoPaused || advance) && !consumedPages.has(href)
+                && !document.hidden && (mode !== 'tools' || advance)) {
+                if (Date.now() < siteCooldown) {
+                    feedHint = '来源暂时限制访问，可先看已有作品，稍后重试';
+                } else {
+                    const data = await queuePage(href, alive, true);
+                    if (!alive()) return;
+                    const gated = data?.querySelector('input[type="password"], meta[http-equiv="refresh" i], #challenge-form, .g-recaptcha, .h-captcha');
+                    if (gated) siteCooldown = Math.max(siteCooldown, Date.now() + 60000);
+                    const grid = data && !gated && list(data);
+                    const rows = grid && [...grid.querySelectorAll(':scope > .item')].slice(0, 60)
+                        .map(item => readCard(item, href)).filter(Boolean);
+                    if (!rows?.length) {
+                        feedAutoPaused = true;
+                        siteCooldown = Math.max(siteCooldown, Date.now() + 5000);
+                        feedHint = '未能读取原站下一页，可稍后手动重试';
+                    } else {
+                        model.rememberWorks(rows, epoch);
+                        for (const work of rows) continued.add(work.code);
+                        consumedPages.add(href);
+                        feedHref = laosijiJavdbNextPage(data, href);
+                        // Rank against the latest feedback, including anything changed while the request was in flight.
+                        batch = pick();
+                        feedAutoPaused = !batch.length;
+                        feedHint = !batch.length && feedHref ? '这一页没有合适作品，可继续检查下一页' : '';
+                    }
+                }
+            }
+            if (!alive()) return;
+            if (batch.length) {
+                history.push(...batch);
+                feedDry = false;
+                // Retain recent back/undo navigation, not an ever-growing rendered queue.
+                if (cursor > 32) {
+                    const trim = cursor - 16;
+                    for (const old of history.splice(0, trim)) pastBatches.add(old.code);
+                    feedOffset += trim;
+                    cursor -= trim;
+                    if (wantNext) wantNext.cursor -= trim;
+                }
+                const proceed = wantNext && wantNext.code === current?.code && wantNext.cursor === cursor;
+                wantNext = null;
+                if (proceed || cursor < 0) {
+                    cursor = Math.min(cursor + 1, history.length - 1);
+                    show(history[cursor]);
+                } else if (get('retry').hidden) void fillWindow();
+            } else feedDry = !feedHref;
+        }).catch(() => {
+            if (alive()) { feedAutoPaused = true; feedHint = '推荐补充失败，可稍后重试'; }
+        }).finally(() => {
+            if (feedTask !== task) return;
+            feedTask = null;
+            wantNext = null;
+            if (alive()) {
+                updateNavigation();
+                if (current) updateButtons(current);
+            }
+        });
+        feedTask = task;
+        updateNavigation();
+    }
+
+    function maybeRefill() {
+        if (!continuous() || root.hidden || document.hidden || mode === 'tools' || feedTask
+            || feedDry || history.length - cursor - 1 > forwardBuffer || autoAt === (current?.code || '∅')) return;
+        autoAt = current?.code || '∅';
+        refillRecommendations();
+    }
     function next() {
-        if (cursor + 1 < history.length) show(history[++cursor]);
+        if (cursor + 1 < history.length) {
+            wantNext = null;
+            show(history[++cursor]);
+        } else if (continuous() && !get('next').disabled) refillRecommendations(true);
     }
 
     function close() {
@@ -1006,6 +1132,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (mode === 'tools') mode = 'preview';
         clearTools();
         clearTimeout(exposureTimer);
+        feedEpoch++;
+        feedTask = null;
+        wantNext = null;
         activeRequest?.abort();
         if (returnToCard) returnToCard();
         else focusBefore?.focus({ preventScroll: true });
@@ -1040,7 +1169,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (Date.now() < retryAt) { showCooldown(); return; }
         show(current, { retry: true });
     };
-    get('previous').onclick = () => { if (cursor > 0) show(history[--cursor]); };
+    get('previous').onclick = () => { wantNext = null; if (cursor > 0) show(history[--cursor]); };
     get('boards').onclick = () => {
         if (context?.pageOnly || boardBusy) return;
         get('boards').disabled = true;
@@ -1169,7 +1298,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             return;
         }
         const next = cursor + direction;
-        if (!history[next]) return;
+        const canWait = direction > 0 && !get('next').disabled && continuous();
+        if (!history[next] && !canWait) return;
         event.preventDefault();
         if (!sheetEdge || sheetEdge.code !== current.code || sheetEdge.direction !== direction) {
             sheetEdge = { code: current.code, direction, armed: false, distance: 0 };
@@ -1184,6 +1314,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (sheetEdge.distance < 90) return;
         lastSheetTurn = now;
         sheetEdge = null;
+        if (!history[next]) { refillRecommendations(true); return; }
+        wantNext = null;
         cursor = next;
         show(history[cursor], { enterAt: direction < 0 ? 'end' : 'start' });
     }
@@ -1376,13 +1508,26 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             root.hidden = false;
             get('tag-controls').open = false;
             generation++;
+            const source = getContext();
+            const personalized = !anchorSession?.native && !anchorSession?.pending;
             const nextContext = anchorSession
-                ? { identity: 'anchored', title: anchorSession.title, pageOnly: true }
-                : getContext();
+                ? { identity: personalized ? 'recommendation:' + source.identity : 'anchored', title: anchorSession.title, pageOnly: true }
+                : source;
+            feedEpoch++;
+            autoAt = '';
+            feedDry = false;
+            wantNext = null;
+
             const retained = context?.identity === nextContext.identity ? history[cursor]?.code : null;
             if (context?.identity !== nextContext.identity) {
                 history.length = 0;
                 pastBatches.clear();
+                continued.clear();
+                consumedPages.clear();
+                feedHref = personalized ? recommendationNext?.() || '' : '';
+                feedOffset = 0;
+                feedHint = '';
+                feedAutoPaused = false;
                 warmResults.clear();
                 cursor = -1;
             }
@@ -1396,6 +1541,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             wheelTotal = 0;
             wheelHeld = false;
             if (anchorSession) {
+                if (personalized) {
+                    // A fresh action on a specific card starts a new sequence at that card.
+                    feedOffset = 0;
+                    pastBatches.clear();
+                }
                 history.splice(0, history.length, ...anchorSession.order);
                 cursor = anchorSession.current;
                 if (!anchorSession.resume) progressByWork.delete(history[cursor]?.code);

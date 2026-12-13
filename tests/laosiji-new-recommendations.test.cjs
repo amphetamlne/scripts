@@ -73,7 +73,7 @@ class Element {
 function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     const settings = 'laosijiRecommendations.settings.v1';
     const prefix = 'laosijiRecommendations.data.v1.test.';
-    const values = new Map([[settings, { enabled: options.enabled ?? true, epoch: 'test' }], ...(options.seed || [])]);
+    const values = new Map([[settings, { enabled: options.enabled ?? true, epoch: 'test', browse:{continuous: options.continuous ?? false} }], ...(options.seed || [])]);
     const writes = [];
     let requests = 0;
     for (const code of options.cache ?? [...codes, 'OFFPAGE-42']) {
@@ -991,4 +991,31 @@ test('已读详情用完整分类替换列表推断，之后的部分标签不�
     const merged = model.mergeWork(full, {tags: ['Another inference']});
     assert.deepEqual([...merged.tags], tags);
     assert.equal(merged.tagsAuthoritative, true);
+});
+
+test('推荐驾驶舱串联本地后续作品，每次最多补 8 部，保留回看且不重复', async () => {
+    const codes = Array.from({length: 29}, (_, index) => 'STREAM-' + String(index + 1).padStart(2, '0'));
+    const page = rankingPage(codes, {continuous:true});
+    page.control('cockpit').click();
+    const cockpit = page.body.children[0];
+    const get = name => cockpit.controls.get(name);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    assert.equal(get('progress').textContent, '1 / 10');
+    assert.equal(get('batch').hidden, true);
+    const before = page.requests();
+    const seen = new Set();
+    for (let i = 1; i <= 29; i++) {
+        await tick();
+        const title = get('title').textContent;
+        assert.ok(!seen.has(title), title);
+        seen.add(title);
+        if (i === 7) assert.equal(get('progress').textContent, '7 / 18');
+        if (i === 15) assert.equal(get('progress').textContent, '15 / 26');
+        if (i < 29) get('next').click();
+    }
+    assert.equal(get('progress').textContent, '29 / 29');
+    assert.equal(get('next').disabled, true);
+    assert.equal(page.requests(), before);
+    get('previous').click();
+    assert.equal(get('progress').textContent, '28 / 29');
 });

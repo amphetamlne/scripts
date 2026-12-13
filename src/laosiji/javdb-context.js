@@ -66,19 +66,29 @@ function laosijiJavdbContext(doc, locationLike) {
         const id = url.pathname + url.search;
         if (!boardLinks.has(id)) boardLinks.set(id, { label, href: url.href, current: id === page.pathname + page.search });
     }
-    let boardNext = '';
-    if (section === 'rankings') {
-        const filters = url => JSON.stringify([...url.searchParams].filter(([key]) => key !== 'page').sort());
-        for (const anchor of doc.querySelectorAll('a.pagination-next[href], a[rel="next"][href]')) {
-            const url = sameSite(anchor.getAttribute('href'));
-            if (url && !url.hash && !url.username && !url.password && url.pathname === page.pathname
-                && filters(url) === filters(page) && /^\d+$/.test(url.searchParams.get('page') || '')
-                && Number(url.searchParams.get('page')) > Number(page.searchParams.get('page') || 1)) {
-                boardNext = url.href;
-                break;
-            }
-        }
-    }
+    const boardNext = section === 'rankings' ? laosijiJavdbNextPage(doc, page.href) : '';
     return { section, search, title, links, searchInput, boardLinks: [...boardLinks.values()].slice(0, 12), boardNext,
         identity: page.pathname + page.search };
+}
+
+// Trust only the actual next link for this origin, path, and filter set.
+function laosijiJavdbNextPage(doc, href) {
+    const current = new URL(href);
+    const page = url => {
+        const values = url.searchParams.getAll('page');
+        if (!values.length) return 1;
+        return values.length === 1 && /^\d{1,6}$/.test(values[0]) ? Number(values[0]) : 0;
+    };
+    const filters = url => JSON.stringify([...url.searchParams].filter(([key]) => key !== 'page').sort());
+    if (!page(current)) return '';
+    for (const anchor of doc.querySelectorAll('a.pagination-next[href], a[rel="next"][href]')) {
+        if (anchor.getAttribute('aria-disabled') === 'true' || anchor.getAttribute('disabled') !== null) continue;
+        try {
+            const url = new URL(anchor.getAttribute('href'), current);
+            if (url.origin === current.origin && !url.hash && !url.username && !url.password
+                && url.pathname === current.pathname && filters(url) === filters(current)
+                && page(url) === page(current) + 1) return url.href;
+        } catch {}
+    }
+    return '';
 }

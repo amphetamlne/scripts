@@ -1340,6 +1340,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             onClose: scheduleRefresh,
             boardLinks: () => model.browseOptions().nativeEntry ? discovery?.boardLinks || [] : [],
             boardNext: () => model.browseOptions().nativeEntry ? discovery?.boardNext || '' : '',
+            recommendationNext: () => home && resultFilter === 'all' && list()
+                ? laosijiJavdbNextPage(document, location.href) : '',
             onBoardLink: setBoardIntent,
             onPendingPosition(code) {
                 resumeCode = code;
@@ -1367,13 +1369,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const epoch = model.config().epoch;
                 const preferences = model.tagPreferences(model.collectData(epoch).tag);
                 const signature = JSON.stringify([...preferences].map(([code, item]) => [code, item.direction]).sort());
-                return { identity: origin.identity + ':' + pageOnly + ':' + epoch + ':' + signature,
+                return { identity: origin.identity + ':' + pageOnly + ':' + resultFilter + ':' + epoch + ':' + signature,
                     title: origin.title + (pageOnly ? ' · 当前页' : ' · 全部候选'), pageOnly };
             },
             onVisible(work) {
                 model.record(work.code, entry => { entry.exposure = true; entry.cockpit = true; });
             },
-            candidates(excluded) {
+            candidates(excluded, continued = new Set(), limit = 24) {
                 const data = model.collectData(model.config().epoch);
                 const works = new Map(data.work.map(work => [work.code, work]));
                 const state = library();
@@ -1383,16 +1385,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const libraryTaste = model.browseOptions().libraryTaste;
                 const favorites = actorSources(libraryTaste ? state : { ...state, actors: {} }, [], current).actors.flatMap(actor =>
                     model.names([actor.name, actor.starId]).map(name => `actor:${name.toLowerCase()}`));
-                const inputs = { ...data, libraryTaste, current, excluded, limit: 24 };
+                const inputs = { ...data, libraryTaste, current, excluded, limit };
                 if (pageOnly) {
-                    const scoped = new Map([...works].filter(([code]) => available.has(code)));
+                    const scoped = new Map([...works].filter(([code]) => available.has(code) || continued.has(code)));
                     return model.rank(scoped, flags, favorites, inputs, isBlocked);
                 }
                 if (data.tag.some(item => item.direction === undefined || item.direction === 'more')) return model.rank(works, flags, favorites, inputs, isBlocked);
                 const isOfficial = work => Object.values(work.charts || {}).some(chart => chart.at > Date.now() - 172800000);
                 const boardWorks = new Map([...works].map(([code, work]) => [code, isOfficial(work) ? work : { ...work, url: '' }]));
                 const official = model.rank(boardWorks, flags, favorites, inputs, isBlocked);
-                return official.length ? official : model.rank(works, flags, favorites, inputs, isBlocked);
+                if (official.length >= limit) return official;
+                const unused = new Set([...excluded, ...official.map(work => work.code)]);
+                return [...official, ...model.rank(works, flags, favorites,
+                    { ...inputs, excluded:unused, limit:limit-official.length }, isBlocked)];
             },
         });
         cockpit.open(anchor);
@@ -1407,6 +1412,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
         ['wheelTurn', '长图边缘重新滚动时切换作品'],
         ['preheat', '后台预热可见预览和驾驶舱大图'],
+        ['continuous', '推荐驾驶舱接近末尾时自动续看'],
         ['libraryTaste', '资源库收藏和已看参与推荐排序'],
     ];
     laosijiOpenBrowseSettings = () => {

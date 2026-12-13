@@ -131,9 +131,11 @@ async function run(browser) {
         [daily2, chartNav + chartCards(3)],
         [weekly, chartNav + chartCards(2,3)],
     ]);
-    await context.route('**/*', route => {
+    const continuationDelays = new Map();
+    await context.route('**/*', async route => {
         const url = route.request().url();
         requests.push(url);
+        if (continuationDelays.has(url)) await continuationDelays.get(url);
         if (url === sheet) return route.fulfill({contentType: 'image/svg+xml',
             body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
         if (photos.includes(url)) return route.fulfill({ contentType: 'image/png', body: pixel });
@@ -676,7 +678,79 @@ async function run(browser) {
     await page.keyboard.press('Escape');
     assert.equal(await cockpit.isVisible(),false);
     assert.deepEqual(errors, []);
-    console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
+    // Personalized feed follows actual next page links without leaving the original tab.
+    const stream = origin + '/search?q=stream&type=1';
+    const stream2 = stream + '&page=2', stream3 = stream + '&page=3';
+    const wrong = origin + '/search?q=other&type=1&page=2';
+    const skipped = stream + '&page=7';
+    const range = (start, n) => Array.from({length:n}, (_, i) => i + start);
+    const nav = href => '<a class="pagination-next" href="' + href + '">下一页</a>';
+    documents.set(stream, chartCards(...range(21,10)) + nav(wrong) + nav(stream2));
+    documents.set(stream2, chartCards(21, ...range(31,10)) + nav(skipped) + nav(stream3));
+    documents.set(stream3, chartCards(31, ...range(41,3)) + nav(wrong));
+    let releasePage;
+    continuationDelays.set(stream2, new Promise(resolve => { releasePage = resolve; }));
+    await visit(stream);
+    await page.evaluate(() => {
+        const key = 'laosijiRecommendations.data.v1.test.';
+        GM_setValue(key + 'saved.TEST-031', {code:'TEST-031', saved:true, updatedAt:Date.now()});
+        GM_setValue(key + 'feedback.TEST-032', {code:'TEST-032', action:'more', updatedAt:Date.now()});
+    });
+    const requestStart = requests.indexOf(stream);
+    await page.locator('[data-rec="cockpit"]').click();
+    const progress = cockpit.locator('[data-cockpit="progress"]');
+    const titleNode = cockpit.locator('[data-cockpit="title"]');
+    assert.equal(await progress.textContent(), '1 / 10');
+    const seen = new Set([await titleNode.textContent()]);
+    for (let i=2; i<=10; i++) {
+        await page.keyboard.press('ArrowRight');
+        const value = await titleNode.textContent();
+        assert.ok(!seen.has(value), value);
+        seen.add(value);
+    }
+    assert.equal(await progress.textContent(), '10 / 10');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    const stableTitle = await titleNode.textContent();
+    assert.equal(requests.filter(u => u === stream2).length, 1);
+    assert.equal(await page.locator('.movie-list > .item').count(), 10);
+    releasePage();
+    await cockpit.locator('[data-cockpit="progress"]').getByText('11 / 18', {exact:true}).waitFor();
+    assert.notEqual(await titleNode.textContent(), stableTitle);
+    for (let i=11; i<=21; i++) {
+        const value = await titleNode.textContent();
+        assert.ok(!seen.has(value), value);
+        assert.doesNotMatch(value, /TEST-03[12]/);
+        seen.add(value);
+        if (i < 21) {
+            await page.keyboard.press('ArrowRight');
+            await progress.getByText(new RegExp('^' + (i+1) + ' / ')).waitFor();
+        }
+    }
+    assert.equal(await progress.textContent(), '21 / 21');
+    assert.equal(await page.url(), stream);
+    assert.deepEqual(requests.slice(requestStart), [stream, stream2, stream3]);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await progress.textContent(), '20 / 21');
+    await page.keyboard.press('Escape');
+    assert.equal(await cockpit.isVisible(), false);
+    assert.deepEqual(errors, []);
+    const closing = origin + '/search?q=close-stream&type=1', closing2 = closing + '&page=2';
+    documents.set(closing, chartCards(...range(61,3)) + nav(closing2));
+    documents.set(closing2, chartCards(...range(71,3)));
+    let releaseClosing;
+    continuationDelays.set(closing2, new Promise(resolve => { releaseClosing = resolve; }));
+    await visit(closing);
+    const started = page.waitForRequest(closing2);
+    await page.locator('[data-rec="cockpit"]').click();
+    await started;
+    await page.keyboard.press('Escape');
+    releaseClosing();
+    assert.equal(await cockpit.isVisible(), false);
+    assert.equal(await page.evaluate(() => GM_getValue('laosijiRecommendations.data.v1.test.work.TEST-071', null)), null);
+    assert.equal(await page.url(), closing);
+    assert.equal(requests.filter(u => u === closing2).length, 1);
+    console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 
 (async () => {
