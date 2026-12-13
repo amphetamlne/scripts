@@ -28,7 +28,9 @@ class Element {
         this.classList = {
             contains: name => this.className.split(' ').includes(name),
             add: name => { this.className += ' ' + name; },
-            toggle: (name, on) => { if (on) this.className += ' ' + name; },
+            toggle: (name, on) => {
+                this.className = this.className.split(' ').filter(part => part && part !== name).concat(on ? [name] : []).join(' ');
+            },
         };
     }
     append(...items) {
@@ -81,7 +83,14 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
     let root;
     let observe;
     let refresh;
-    const mount = element => { root = element; root.isConnected = true; };
+    let filters;
+    const mount = element => {
+        element.isConnected = true;
+        if (element.getAttribute('data-laosiji-result-filters') !== null) {
+            filters = element;
+            element.nextElementSibling = list;
+        } else root = element;
+    };
     const list = new Element('div');
     list.className = 'movie-list';
     list.before = mount;
@@ -137,7 +146,8 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         },
         list: () => options.noList ? null : list, getCode: card => card.code, readScore: () => ({}), detailCode: () => 'DETAIL-42',
         applyCardLayout() {}, hideCoverPreview() {},
-        cachedPreview: () => options.noPreview ? '' : 'https://example.invalid/preview.png',
+        cachedPreview: options.cachedPreview || (() => options.noPreview ? '' : 'https://example.invalid/preview.png'),
+        readCachedPreview: options.readCachedPreview,
         warmPreview: options.warmPreview,
     };
     const state = {
@@ -180,7 +190,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         return btn;
     }
     return {
-        control, button, entries, writes, requests: () => requests,
+        control, button, entries, writes, get filters() { return filters; }, requests: () => requests,
         key: type => prefix + type, values, state, model, list, row, addCard, body, nativeLinks, input,
         runTimer() { const callback = refresh; refresh = undefined; callback?.(); },
         dynamic(card) { observe([{ type: 'childList', target: list, addedNodes: [card], removedNodes: [] }]); refresh?.(); },
@@ -469,6 +479,56 @@ test('搜索上下文保留原词，站内搜索按钮聚焦已有输入，不�
     assert.equal(filtered.control('context').textContent, '类别 · 已选条件');
 });
 
+test('搜索筛选只看已加载结果，不发请求，保留搜索词，切回显示所有卡', async () => {
+    const checks = [];
+    const page = rankingPage(['FIRST-1','NEXT-2','THIRD-3'], { route: '/search?q=needle&type=1', search: true,
+        cachedPreview: code => code === 'THIRD-3' ? 'https://example.invalid/known.png' : '',
+        async readCachedPreview(code) { checks.push(code); return code === 'NEXT-2' ? Date.now() + 300000 : 0; },
+    });
+    const before = page.requests();
+    const [first, next, third] = page.list.children;
+    first.querySelector('.laosiji-feedback-actions').querySelector('button').click();
+    const [all, saved, preview, status] = page.filters.children;
+    saved.click();
+    const filtered = card => card.classList.contains('laosiji-result-filtered');
+    assert.deepEqual([first, next, third].map(filtered), [false, true, true]);
+    assert.match(status.textContent, /1 \/ 3/);
+    preview.click();
+    assert.deepEqual([first, next, third].map(filtered), [true, true, false]);
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimer();
+    assert.deepEqual([first, next, third].map(filtered), [true, false, false]);
+    assert.deepEqual(checks, ['FIRST-1', 'NEXT-2']);
+    all.click();
+    assert.deepEqual([first, next, third].map(filtered), [false, false, false]);
+    assert.equal(page.state.location.search, '?q=needle&type=1');
+    assert.equal(page.requests(), before);
+});
+
+test('从结果卡开始沿页面顺序导航，作品反馈和撤销不跳出当前卡', () => {
+    const page = rankingPage(['ZED-1','MID-2','AAA-3']);
+    const [, middle] = page.list.children;
+    middle.querySelector('.laosiji-cockpit-start').click();
+    const modal = page.body.children.at(-1);
+    const get = name => modal.controls.get(name);
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(get('progress').textContent, '2 / 3');
+    assert.equal(get('batch').hidden, true);
+    get('next').click();
+    assert.match(get('title').textContent, /^AAA-3/);
+    get('previous').click();
+    get('dismiss').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(page.values.get(page.key('feedback.MID-2')).action, 'dismiss');
+    assert.match(get('feedback-status').textContent, /不感兴趣/);
+    get('undo').click();
+    assert.equal(page.values.has(page.key('feedback.MID-2')), false);
+    assert.match(get('feedback-status').textContent, /已撤销/);
+    assert.match(get('title').textContent, /^MID-2/);
+    get('close').click();
+    assert.equal(modal.hidden, true);
+});
+
 test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均保留上下文', () => {
     const page = rankingPage(undefined, {cover: 'https://example.invalid/cover.png'});
     const before = page.requests();
@@ -558,8 +618,11 @@ test('驾驶舱预热当前及后五部，翻到同一作品复用且切回不�
     assert.equal(calls[0].live(), true);
     assert.equal(get('external').hidden, true);
     get('mode-card').click();
-    assert.equal(calls.length, 6);
+    assert.equal(calls.length, 7);
     assert.equal(calls[0].live(), false);
+    assert.equal(calls[6].code, calls[0].code);
+    assert.equal(calls[6].priority, false);
+    assert.equal(calls[6].live(), true);
     assert.equal(calls[1].live(), true);
     calls[0].resolve({url: 'https://example.invalid/sheet.png'});
     await new Promise(resolve => setImmediate(resolve));

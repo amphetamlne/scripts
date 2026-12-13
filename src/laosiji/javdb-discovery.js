@@ -1,4 +1,4 @@
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readCachedPreview, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
@@ -66,6 +66,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-list-preferences [hidden] {display:none!important}
             .laosiji-list-preferences details {max-width:100%;min-width:0;overflow-wrap:anywhere}
             .laosiji-list-preferences .laosiji-card-metadata {flex:1 0 100%}
+            .laosiji-result-filtered, .javdb-card-grid > .item.laosiji-result-filtered:has(> .laosiji-list-preferences) {display:none!important}
+            .laosiji-cockpit-start {font-size:12px;max-width:100%;white-space:normal;height:auto}
+            .laosiji-feedback-notice[hidden] {display:none!important}
+            .laosiji-feedback-notice {position:fixed;bottom:max(12px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+                z-index:10000089;display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid #737b87;border-radius:8px;
+                background:#202733;color:#fff;box-shadow:0 2px 12px #0005;max-width:calc(100vw - 24px);box-sizing:border-box}
+            [data-laosiji-result-filters] {display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 0}
+            [data-laosiji-result-filters][hidden] {display:none!important}
+            [data-laosiji-result-filters] [aria-pressed="true"] {outline:2px solid currentColor;outline-offset:-2px}
             .laosiji-card-metadata summary,.laosiji-card-stills summary {cursor:pointer;font-size:12px!important;font-weight:500!important;line-height:1.6}
             .laosiji-card-stills[open] {flex:1 0 100%}
             .laosiji-card-stills > div {display:flex;gap:4px;flex-wrap:wrap}
@@ -106,9 +115,49 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
     const get = name => shelf.querySelector(`[data-rec="${name}"]`);
     const cards = get('cards');
+    const filters = document.createElement('nav');
+    filters.setAttribute('data-laosiji-result-filters', '');
+    filters.setAttribute('aria-label', '本页结果筛选');
+    filters.hidden = true;
+    const filterStatus = document.createElement('span');
+    filterStatus.setAttribute('role', 'status');
+    const filterButtons = new Map(Object.entries({all:'全部已加载',saved:'只看待看',preview:'只看已有预览'}).map(([key, label]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button is-small';
+        button.textContent = label;
+        button.onclick = () => {
+            if (resultFilter === key) return;
+            if (key === 'preview') for (const [code, expires] of previewCacheIndex) {
+                if (expires <= Date.now()) previewCacheIndex.delete(code);
+            }
+            resultFilter = key;
+            render();
+        };
+        filters.append(button);
+        return [key, button];
+    }));
+    filters.append(filterStatus);
     const networkSeen = new Set();
     let view = 'recommended';
     let lastFeedback;
+    let feedbackTimer;
+    let resultFilter = 'all';
+    let ordinarySequence = [];
+    let filterable = false;
+    const previewCacheIndex = new Map(), previewCacheQueue = new Set();
+    let indexingPreview = false;
+    const feedbackNotice = document.createElement('aside');
+    feedbackNotice.className = 'laosiji-feedback-notice';
+    feedbackNotice.hidden = true;
+    const feedbackText = document.createElement('span');
+    feedbackText.setAttribute('role', 'status');
+    const quickUndo = document.createElement('button');
+    quickUndo.type = 'button';
+    quickUndo.className = 'button is-small';
+    quickUndo.textContent = '撤销';
+    feedbackNotice.append(feedbackText, quickUndo);
+    quickUndo.onclick = () => undoFeedback();
     let tagsChanged = false;
     let exposed = new Set();
     let refreshTimer;
@@ -132,7 +181,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }, { threshold: 0.5 });
     const warmViewport = home && warmPreview ? laosijiPreviewViewport({
-        warm: warmPreview, enabled: () => model.config().enabled && !document.querySelector('#laosiji-recommendation-cockpit:not([hidden])'),
+        warm: warmPreview, enabled: () => model.config().enabled && !(filterable && resultFilter !== 'all')
+            && !document.querySelector('#laosiji-recommendation-cockpit:not([hidden])'),
     }) : null;
     const library = () => resource.getState('javdb');
     const isBlocked = work => Boolean(work && resource.isWorkBlacklisted(work, library()));
@@ -304,24 +354,60 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
-    function writeFeedback(work, action) {
+    function clearFeedbackNotice() {
+        clearTimeout(feedbackTimer);
+        feedbackNotice.hidden = true;
+    }
+
+    function offerUndo(message) {
+        if (!feedbackNotice.isConnected) document.body.append(feedbackNotice);
+        feedbackText.textContent = message;
+        quickUndo.hidden = false;
+        feedbackNotice.hidden = false;
+        clearTimeout(feedbackTimer);
+        feedbackTimer = setTimeout(() => {
+            if (!feedbackNotice.contains(document.activeElement)) clearFeedbackNotice();
+        }, 10000);
+    }
+
+    function undoFeedback(ticket = lastFeedback) {
+        const { enabled, epoch } = model.config();
+        if (!enabled || ticket !== lastFeedback || lastFeedback?.epoch !== epoch) return false;
+        const { key, previous, next, tag } = lastFeedback;
+        try {
+            if (JSON.stringify(GM_getValue(key, null)) !== JSON.stringify(next)) return false;
+            if (previous) GM_setValue(key, previous);
+            else GM_deleteValue(key);
+        } catch { return false; }
+        if (tag) { tagsChanged = true; stable = true; }
+        lastFeedback = undefined;
+        clearFeedbackNotice();
+        render();
+        return true;
+    }
+
+    function writeFeedback(work, action, { inCockpit = false } = {}) {
         const { enabled, epoch } = model.config();
         if (!enabled) return false;
         const saving = action === 'save' || action === null;
         const key = model.dataKey(epoch, saving ? 'saved' : 'feedback', work.code);
         let previous;
+        const next = saving ? { code: work.code, saved: action === 'save', updatedAt: Date.now() }
+            : { code: work.code, action, updatedAt: Date.now() };
         try {
             previous = GM_getValue(key, null);
             if (action === 'more' && previous?.action === 'more') return true;
-            GM_setValue(key, saving ? { code: work.code, saved: action === 'save', updatedAt: Date.now() }
-                : { code: work.code, action, updatedAt: Date.now() });
+            if (action === 'save') model.rememberWorks([work], epoch);
+            GM_setValue(key, next);
         } catch (error) {
-            if (action === 'more') return false;
+            if (action === 'more' || inCockpit) return false;
             throw error;
         }
-        lastFeedback = { key, epoch, previous };
+        lastFeedback = { key, epoch, previous, next };
         if (view === 'recommended') stable = true;
         render();
+        if (!inCockpit) offerUndo(action === 'save' ? '已加入待看' : action === null ? '已移出待看'
+            : action === 'more' ? '已记录多推类似' : action === 'dismiss' ? '已标记这部不感兴趣' : '已标记已看');
         return true;
     }
 
@@ -401,8 +487,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         } else article.append(link);
         article.append(cardMetadata.createFooter());
         if (model.hasCoverOpening(work.code)) article.append(model.renderCoverRating(work.code));
+        article.dataset.code = work.code;
         if (view === 'recommended') {
-            article.dataset.code = work.code;
             article.dataset.rank = String(position);
             article.dataset.exploration = String(Boolean(work.exploration));
             exposureObserver.observe(article);
@@ -457,6 +543,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         tagsChanged = true;
         stable = true;
         render();
+        if (!cockpit?.isOpen()) offerUndo(direction === 'neutral' ? '已取消标签偏好' : direction === 'less' ? '已记录少推标签' : '已记录多推标签');
+        else cockpit?.notify(direction === 'neutral' ? '已取消标签偏好' : direction === 'less' ? '已记录少推标签' : '已记录多推标签');
         return true;
     }
 
@@ -585,6 +673,98 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         media.bind(footer, work, enabled);
     }
 
+    function syncStartButton(footer, card, work, enabled, kind) {
+        let button = footer.querySelector('.laosiji-cockpit-start');
+        if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'button is-small laosiji-cockpit-start';
+            button.textContent = '从这张开始';
+            footer.append(button);
+        }
+        button.hidden = !enabled || !work.url || isBlocked(work);
+        button.onclick = event => {
+            event?.preventDefault();
+            event?.stopPropagation();
+            if (!model.config().enabled || button.hidden) return;
+            const pool = kind === 'native' ? ordinarySequence : [...cards.children].map(node =>
+                [node, node._laosijiRecommendation]).filter(([, item]) => item);
+            const order = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
+            const current = order.findIndex(item => item.code === work.code);
+            if (current < 0) return;
+            const top = card.getBoundingClientRect?.().top;
+            const y = window.scrollY;
+            const identity = location.pathname + location.search;
+            launchCockpit({
+                order, current, title: discovery.title + (kind === 'native' ? ' · 当前列表' : view === 'saved' ? ' · 待看' : ' · 当前推荐'),
+                restore() {
+                    if (identity !== location.pathname + location.search) return;
+                    const next = card.isConnected ? card : (kind === 'native'
+                        ? ordinarySequence.find(([, item]) => item.code === work.code)?.[0]
+                        : [...cards.children].find(node => node._laosijiRecommendation?.code === work.code));
+                    const restoreFocus = next?.querySelector('.laosiji-cockpit-start');
+                    if (next?.isConnected && next.getClientRects().length && Number.isFinite(top)) {
+                        restoreFocus?.focus({preventScroll:true});
+                        const gap = next.getBoundingClientRect().top - top;
+                        if (Math.abs(gap) > 1) window.scrollBy?.({top:gap, behavior:'instant'});
+                    } else if (Number.isFinite(y)) window.scrollTo?.({top:y, behavior:'instant'});
+                },
+            });
+        };
+    }
+
+    function hasLocalPreview(code) {
+        return Boolean(cachedPreview?.(code) || previewCacheIndex.get(code) > Date.now());
+    }
+
+    function indexLoadedPreviews(entries) {
+        if (!readCachedPreview || !filterable || resultFilter !== 'preview') return;
+        for (const [, work] of entries) {
+            if (!work?.url || cachedPreview?.(work.code) || previewCacheIndex.has(work.code)) continue;
+            previewCacheQueue.add(work.code);
+        }
+        if (indexingPreview || !previewCacheQueue.size) return;
+        indexingPreview = true;
+        (async () => {
+            while (previewCacheQueue.size && filterable && resultFilter === 'preview') {
+                const batch = [...previewCacheQueue].slice(0, 8);
+                await Promise.all(batch.map(async code => {
+                    let expires = 0;
+                    try { expires = (await readCachedPreview(code)) || 0; } catch {}
+                    previewCacheIndex.set(code, expires);
+                    previewCacheQueue.delete(code);
+                }));
+            }
+        })().finally(() => {
+            previewCacheQueue.clear();
+            indexingPreview = false;
+            if (filterable && resultFilter === 'preview') scheduleRefresh();
+        });
+    }
+
+    function syncLoadedResults(entries, savedCodes, enabled, works = new Map()) {
+        filterable = enabled && discovery.search && entries.some(([, work]) => work?.url);
+        filters.hidden = !filterable;
+        indexLoadedPreviews(entries);
+        let total = 0, visible = 0;
+        ordinarySequence = [];
+        for (const [card, work] of entries) {
+            if (work?.url) total++;
+            const show = !filterable || resultFilter === 'all' || (work && (resultFilter === 'saved'
+                ? savedCodes.has(work.code) : hasLocalPreview(work.code)));
+            card.classList.toggle('laosiji-result-filtered', !show && Boolean(work?.url));
+            if (show && work?.url && card.getClientRects().length) {
+                visible++;
+                ordinarySequence.push([card, model.mergeWork(work, works.get(work.code) || {})]);
+            }
+        }
+        for (const [key, button] of filterButtons) button.setAttribute('aria-pressed', String(key === resultFilter));
+        // This count covers loaded cards only. No fetching or filtering of remote results.
+        const note = resultFilter === 'preview' ? (indexingPreview ? ' · 正在检查本机预览缓存' : ' · 仅统计本机已缓存预览') : '';
+        filterStatus.textContent = (visible || indexingPreview ? '显示 ' + visible + ' / ' + total + ' 张已加载卡片'
+            : '已加载卡片暂无匹配；未加载结果未检查') + note;
+    }
+
     function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {}, feedbackByCode = new Map() }) {
         if (popup?.button) syncSave(popup.button, popup.work, savedCodes, enabled);
         cockpit?.syncFeedback();
@@ -601,6 +781,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const combined = model.mergeWork(work, works.get(work.code) || {});
             syncCardInfo(footer, combined, state, preferences, enabled);
             syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), enabled);
+            syncStartButton(footer, card, combined, enabled, 'native');
         }
     }
 
@@ -706,14 +887,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (home && (discovery.section || discovery.search) && discovery.identity !== sourceIdentity) {
             pageOnly = true;
         }
+        if (sourceIdentity !== discovery.identity) resultFilter = 'all';
         sourceIdentity = discovery.identity;
+        if (home && discovery.search && list()?.before && filters.nextElementSibling !== list()) list().before(filters);
         get('scope').textContent = pageOnly ? '范围：当前页' : '范围：全部候选';
         get('scope').setAttribute('aria-pressed', String(pageOnly));
         if (!enabled) {
             warmViewport?.sync([]);
             syncDiscovery(discovery, ordinary.some(card => readCard(card, location.href)));
             syncCategoryControls(new Map(), false);
-            syncOrdinaryCards({ listed: ordinary.map(card => [card, readCard(card, location.href)]),
+            clearFeedbackNotice();
+            const disabledEntries = ordinary.map(card => [card, readCard(card, location.href)]);
+            syncLoadedResults(disabledEntries, new Set(), false);
+            syncOrdinaryCards({ listed: disabledEntries,
                 works: new Map(), savedCodes: new Set(), preferences: new Map(), enabled: false });
             cards.replaceChildren();
             get('actors').hidden = true;
@@ -735,7 +921,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 tags: current.tags, series: current.series, maker: current.maker,
                 lists: current.list ? { [current.list.id]: current.list.title } : undefined,
             } : {})]);
-        const listed = entries.filter(([card]) => !home || card.getClientRects().length > 0)
+        const listed = entries.filter(([card]) => !home || card.classList.contains('laosiji-result-filtered') || card.getClientRects().length > 0)
             .slice(0, 150).map(([, work]) => work).filter(Boolean);
         available = new Set(listed.map(work => work.code));
         syncDiscovery(discovery, available.size > 0);
@@ -756,9 +942,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const savedCodes = new Set(data.saved.map(item => item.code));
         const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
         const preferences = model.tagPreferences(data.tag);
+        syncLoadedResults(home ? entries : [], savedCodes, true, works);
+        if (filterable && resultFilter !== 'all') available = new Set(ordinarySequence.map(([, item]) => item.code));
         syncCategoryControls(preferences, true);
         syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
-        const viewportCards = warmViewport ? entries.filter(([, work]) => work && !isBlocked(work))
+        const viewportCards = warmViewport ? entries.filter(([card, work]) => work && !card.classList.contains('laosiji-result-filtered') && !isBlocked(work))
             .map(([card, work]) => [card, work.code]) : [];
         if (home && !shelf.open) {
             warmViewport?.sync(viewportCards);
@@ -829,6 +1017,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const combined = model.mergeWork(work, works.get(work.code) || {});
             syncCardInfo(footer, combined, state, preferences, true);
             syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved');
+            syncStartButton(footer, card, combined, true, view);
         }
         if (home) warmViewport?.sync([
             ...viewportCards,
@@ -918,12 +1107,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         render();
     };
     const refreshSelection = () => { hideCoverPreview(); stable = false; render(); };
-    get('cockpit').onclick = () => {
+    function launchCockpit(anchor) {
         stable = true;
         hideCoverPreview();
+        clearFeedbackNotice();
         cockpit ||= laosijiRecommendationCockpit({
             model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, writeFeedback,
             onClose: scheduleRefresh,
+            undoFeedback,
+            feedbackTicket: () => lastFeedback,
             openTools,
             decorateCard(host, work) {
                 let footer = host.querySelector('.laosiji-list-preferences');
@@ -969,8 +1161,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 return official.length ? official : model.rank(works, flags, favorites, inputs, isBlocked);
             },
         });
-        cockpit.open();
-    };
+        cockpit.open(anchor);
+    }
+    get('cockpit').onclick = () => launchCockpit();
     get('apply-tags').onclick = () => {
         tagsChanged = false;
         excludedBatch.clear();
@@ -988,17 +1181,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         excludedBatch.clear();
         refreshSelection();
     });
-    get('undo').onclick = () => {
-        if (lastFeedback?.epoch !== model.config().epoch) return;
-        const { key, previous, next, tag } = lastFeedback;
-        if (!tag || JSON.stringify(GM_getValue(key, null)) === JSON.stringify(next)) {
-            if (previous) GM_setValue(key, previous);
-            else GM_deleteValue(key);
-            if (tag) { tagsChanged = true; stable = true; }
-        }
-        lastFeedback = undefined;
-        render();
-    };
+    get('undo').onclick = () => undoFeedback();
     get('reset').onclick = () => {
         if (!window.confirm('清空本机推荐的浏览、观看和反馈记录？资源管理中心的收藏和观看状态会保留。')) return;
         const state = model.config();

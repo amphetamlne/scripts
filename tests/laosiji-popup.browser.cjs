@@ -85,6 +85,7 @@ async function run(browser) {
     const next = origin + '/v/item2';
     const native = origin + '/tags?c1=8';
     const standalone = origin + '/v/item1';
+    const results = origin + '/search?q=needle&type=1';
     const genre = origin + '/tags?c1=7';
     const third = origin + '/v/item3';
     const sheet = origin + '/sheet.svg';
@@ -94,6 +95,8 @@ async function run(browser) {
         [third, detail.replaceAll('TEST-01', 'TEST-03').replace('</section>', row + '</section>') +
             '<div class="tile-images preview-images"><a href="/one.png"><img data-src="/thumb-a.png"></a><a href="/two.png"><img src="/thumb-b.png"></a><img src="/thumb-c.png"></div>'],
         [origin + '/', list],
+        [results, '<form action="/search"><input name="q" value="needle"></form>'
+            + '<div style="height:1100px"></div>' + list + '<div style="height:1800px"></div>'],
         [popup, detail],
         [origin + '/v/item2?hideNav=1', '<section class="movie-panel-info"><div class="panel-block first-block"><span class="value">TEST-02</span></div>' + row + '</section>'],
         [standalone, detail.replace('</section>', row + '</section>')],
@@ -182,7 +185,9 @@ async function run(browser) {
     await feedback(ordinary, '不感兴趣').click();
     await pressed(feedback(ordinary, '已标记不感兴趣'), true);
     await rec.waitFor({ state: 'detached' });
-    await page.locator('[data-rec="undo"]').click();
+    const notice = page.locator('.laosiji-feedback-notice');
+    assert.match(await notice.textContent(), /不感兴趣/);
+    await notice.getByRole('button', {name:'撤销', exact:true}).click();
     await pressed(feedback(rec, '已记录偏好'), true);
     assert.equal(page.url(), origin + '/');
     assert.deepEqual(requests, [origin + '/']);
@@ -340,6 +345,61 @@ async function run(browser) {
     assert.ok((await info.boundingBox()).width <= 390);
     assert.equal(await cockpit.locator('[data-cockpit="title"]').textContent(), current);
     assert.equal(requests.filter(url => url === sheet).length, 1);
+    assert.deepEqual(errors, []);
+    // Complete the search → second card → media/tools → resume origin workflow.
+    await page.setViewportSize({ width: 920, height: 800 });
+    await visit(results);
+    await page.evaluate(url => {
+        window.previewFixture = { url };
+        GM_setValue('laosijiRecommendations.data.v1.test.saved.TEST-01', { code:'TEST-01', saved:false, updatedAt:Date.now() });
+        GM_setValue('laosijiRecommendations.data.v1.test.saved.TEST-02', { code:'TEST-02', saved:true, updatedAt:Date.now() });
+    }, sheet);
+    const resultsSecond = page.locator('.movie-list > .item[data-code="TEST-02"]');
+    const resultsFirst = page.locator('.movie-list > .item[data-code="TEST-01"]');
+    const start = resultsSecond.getByRole('button', {name:'从这张开始'});
+    const searchFilters = page.locator('[data-laosiji-result-filters]');
+    const beforeLoaded = requests.length;
+    const savedOnly = searchFilters.getByRole('button', {name:'只看待看'});
+    await savedOnly.click();
+    assert.equal(await resultsFirst.isVisible(), false);
+    assert.equal(await resultsSecond.isVisible(), true);
+    await searchFilters.getByRole('button', {name:'只看已有预览'}).click();
+    assert.match(await searchFilters.textContent(), /未加载结果未检查/);
+    await searchFilters.getByRole('button', {name:'全部已加载'}).click();
+    assert.equal(requests.length, beforeLoaded);
+    await start.scrollIntoViewIfNeeded();
+    const originalTop = (await resultsSecond.boundingBox()).y;
+    await start.click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    assert.equal(await cockpit.locator('[data-cockpit="progress"]').textContent(), '2 / 2');
+    await picture.locator('img').evaluate(img => img.decode());
+    await picture.evaluate(view => { view.scrollTop = 250; });
+    const uniqueStart = requests.filter(url => url === sheet).length;
+    await mode('card').click();
+    await mode('preview').click();
+    await picture.locator('img').waitFor();
+    assert.equal(await picture.evaluate(view => view.scrollTop), 250);
+    assert.equal(requests.filter(url => url === sheet).length, uniqueStart);
+    await mode('tools').click();
+    await toolFrame.locator('.laosiji-popup-save').waitFor();
+    await mode('preview').click();
+    assert.equal(await picture.evaluate(view => view.scrollTop), 250);
+    const dismiss = cockpit.locator('[data-cockpit="dismiss"]');
+    await dismiss.click();
+    await cockpit.locator('[data-cockpit="undo"]').click();
+    assert.match(await cockpit.locator('[data-cockpit="feedback-status"]').textContent(), /已撤销/);
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    assert.equal(await page.url(), results);
+    assert.equal(await page.locator('input[name="q"]').inputValue(), 'needle');
+    assert.ok(Math.abs((await resultsSecond.boundingBox()).y - originalTop) < 3, 'keep origin card at the same viewport offset');
+    assert.equal(await start.evaluate(el => el === document.activeElement), true);
+    await savedOnly.click();
+    await start.click();
+    assert.equal(await cockpit.locator('[data-cockpit="progress"]').textContent(), '1 / 1');
+    await cockpit.locator('[data-cockpit="close"]').click();
+    assert.equal(await savedOnly.getAttribute('aria-pressed'), 'true');
+    assert.equal(await resultsFirst.isVisible(), false);
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }
