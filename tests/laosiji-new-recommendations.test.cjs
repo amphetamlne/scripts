@@ -148,7 +148,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         applyCardLayout() {}, hideCoverPreview() {},
         cachedPreview: options.cachedPreview || (() => options.noPreview ? '' : 'https://example.invalid/preview.png'),
         readCachedPreview: options.readCachedPreview,
-        warmPreview: options.warmPreview,
+        warmPreview: options.warmPreview, preloadPreview: options.preloadPreview,
     };
     const state = {
         location, window, deps, URL, URLSearchParams, crypto, performance: options.performance || performance, Date: options.Date ?? Date,
@@ -884,6 +884,29 @@ test('长按方向键不会连跳；新的一次按键仍能翻一部', () => {
     assert.match(get('title').textContent, /^B-2/);
     key(false);
     assert.match(get('title').textContent, /^C-3/);
+});
+
+test('驾驶舱滚动缓存当前加后九部实际大图，前进只补一部', async () => {
+    const lookups=[], bytes=[];
+    const codes = Array.from({length:12}, (_,i) => 'ITEM-'+String(i+1).padStart(2,'0'));
+    const page = rankingPage(codes, {noPreview:true,
+        warmPreview:async code=>{lookups.push(code);return {url:'https://example.invalid/' + code};},
+        preloadPreview:async (url,live)=>{ if (!live()) return {};
+            bytes.push(url.slice(url.lastIndexOf('/')+1));
+            return {blob:new Blob(['fixture'],{type:'image/png'})};
+        },
+    });
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const get = name => page.body.children.at(-1).controls.get(name);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(lookups,codes.slice(0,10));
+    assert.deepEqual(bytes,codes.slice(0,10));
+    assert.equal(get('warm-count').textContent,'大图已缓存 10 / 10');
+    get('next').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(bytes,codes.slice(0,11));
+    assert.equal(get('warm-count').textContent,'大图已缓存 10 / 10');
+    get('close').click();
 });
 
 test('已读详情用完整分类替换列表推断，之后的部分标签不会覆盖它', () => {

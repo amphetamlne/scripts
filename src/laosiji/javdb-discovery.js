@@ -1,4 +1,4 @@
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, resolvePreview, warmPreview, preloadPreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
@@ -1192,7 +1192,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         hideCoverPreview();
         clearFeedbackNotice();
         cockpit ||= laosijiRecommendationCockpit({
-            model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, writeFeedback,
+            model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, writeFeedback,
             onClose: scheduleRefresh,
             onPendingPosition(code) {
                 resumeCode = code;

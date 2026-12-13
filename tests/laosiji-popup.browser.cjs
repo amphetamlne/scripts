@@ -120,10 +120,20 @@ async function run(browser) {
         if (!documents.has(url)) return route.abort();
         return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + documents.get(url) });
     });
-    const visit = async url => {
+    const visit = async (url, bufferEnabled = false) => {
         const seed = page.url() === 'about:blank' ? null : await page.evaluate(() => GM_listValues().map(key => [key, GM_getValue(key)]));
         await page.goto(url);
         await page.evaluate(services, seed);
+        if (bufferEnabled) await page.evaluate(() => {
+            window.fixtureBufferedBytes = [];
+            deps.preloadPreview = async (url, live) => {
+                if (!live()) return {};
+                window.fixtureBufferedBytes.push(url);
+                const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+                return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'})};
+            };
+            deps.warmPreview = async code => ({url:'https://fixture.invalid/buffer/' + code + '.png'});
+        });
         await page.evaluate(app + '\nVi.sync(); deps.openTools = (anchor, inlineHost, onClose) => Vi.open(anchor, { inlineHost, onClose, cockpitCode: anchor.dataset.cockpitCode }); laosijiJavdbRecommendations(deps);');
     };
     await visit(origin + '/');
@@ -493,6 +503,19 @@ async function run(browser) {
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-02/);
     await cockpit.locator('[data-cockpit="close"]').click();
     assert.equal(await page.locator('[data-rec="saved"]').textContent(), '待看 (1)');
+    const bufferStart = requests.length;
+    await visit(results, true);
+    await resultsFirst.getByRole('button', {name:'从这张开始'}).click();
+    await cockpit.locator('[data-cockpit="warm-count"]').filter({hasText:'大图已缓存 2 / 2'}).waitFor();
+    const bufferedSheet = picture.locator('img.rec-cockpit-sheet');
+    await bufferedSheet.evaluate(img => img.decode());
+    assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
+    assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
+    await cockpit.locator('[data-cockpit="next"]').click();
+    await bufferedSheet.evaluate(img => img.decode());
+    assert.match(await bufferedSheet.getAttribute('src'), /^blob:/);
+    assert.equal(await page.evaluate(() => fixtureBufferedBytes.length), 2);
+    assert.deepEqual(requests.slice(bufferStart).filter(url => url.startsWith('https:')), [results]);
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }

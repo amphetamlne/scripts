@@ -10,7 +10,7 @@ const end = artifact.indexOf('const laosijiRecommendations =', start);
 assert.ok(start >= 0 && end > start);
 const { laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport } =
     vm.runInNewContext(artifact.slice(start, end) +
-        '({laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport})', { URL, setTimeout });
+        '({laosijiPreviewLoader, laosijiPreviewBackground, laosijiPreviewViewport})', { URL, Blob, setTimeout });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('one slot, manual and focused jobs promote the existing queue entry without duplicating it', async () => {
@@ -165,4 +165,69 @@ test('rotate the first source on new lookups while keeping fallbacks serial', as
     });
     for (const id of ['A-1', 'B-1', 'C-1', 'B-2']) await queue(id);
     assert.deepEqual(calls, ['red:A-1', 'green:B-1', 'blue:C-1', 'red:B-2', 'green:B-2']);
+});
+
+
+test('binary preheat and lookup share one guarded slot; unknown image hosts and oversized bodies are not fetched or cached', async () => {
+    const starts = [];
+    const known = 'https://projectjav.com/image.jpg';
+    let complete;
+    const response = new Promise(resolve => { complete = resolve; });
+    const makeBackground = laosijiPreviewBackground(async (url, options) => {
+        starts.push({url, options});
+        if (url.endsWith('large.jpg')) {
+            options.onprogress({loaded:5 * 1024 * 1024});
+            return {status:0, ok:false};
+        }
+        await response;
+        return {status:200, ok:true, finalUrl:url, responseHeaders:'Content-Type: image/jpeg', response:new Uint8Array([1,2,3]).buffer};
+    }, {loadStop:()=>0,loadPace:()=>0,wait:async()=>{}});
+    const get = laosijiPreviewLoader({read:async()=>null,write:async()=>{},sessionRead:()=>'',sessionWrite(){},
+        sources:()=>['test'], load:async (source, code) => { starts.push({code}); return 'https://fixture.invalid/known'; },
+        makeBackground, wait:async()=>{},
+    });
+    const img = get.image(known, () => true);
+    assert.equal(get.image(known, () => true,true), img);
+    await tick();
+    const lookup = get('TEST-1', () => true, true);
+    await tick();
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].options.anonymous, true);
+    assert.equal(starts[0].options.responseType, 'arraybuffer');
+    complete();
+    assert.equal((await img).blob.size, 3);
+    assert.equal((await lookup).url, 'https://fixture.invalid/known');
+    assert.equal(starts[1].code, 'TEST-1');
+    assert.equal((await get.image('https://images.fixture.invalid/sheet.jpg', () => true)).blob, undefined);
+    assert.equal(starts.length, 2);
+    const large = await get.image('https://projectjav.com/large.jpg', () => true);
+    assert.equal(large.blob, undefined);
+    assert.equal(large.blocked, false, 'local cap is not a server rejection');
+});
+
+test('Retry-After pauses all traffic; recovery starts with current only and gradually shortens spacing', async () => {
+    let time = 1000, pace, calls = [];
+    let cooling;
+    const makeBackground = laosijiPreviewBackground(async url => {
+        calls.push({url,time});
+        if (url.endsWith('/rate')) return {status:429,responseHeaders:'Retry-After: 600',finalUrl:url};
+        return {status:200,ok:true,finalUrl:url,responseText:'ok'};
+    }, {now:()=>time,wait:async delay=>{time += delay;},loadStop:()=>0,loadPace:()=>0,
+        saveStop:until=>{cooling=until;},savePace:value=>{pace=value;}});
+    const current = makeBackground(()=>true,()=>9);
+    const preheat = makeBackground(()=>true,()=>0);
+    const base = 'https://projectjav.com/';
+    await assert.rejects(current.forSource()(base+'rate'), /stopped/);
+    assert.equal(cooling,601000);
+    assert.equal(pace,3600);
+    time = 501000;
+    await assert.rejects(current.forSource()(base+'early'));
+    time = cooling;
+    await assert.rejects(preheat.forSource()(base+'queued'));
+    assert.equal(calls.length,1);
+    await current.forSource()(base+'resume');
+    assert.equal(cooling,0);
+    for (let i=0; i<3; i++) await preheat.forSource()(base+'ok'+i);
+    assert.equal(pace,2880);
+    assert.ok(calls.slice(2).every((item,i) => item.time-calls[i+1].time >= 3600));
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.31
+// @version      3.5.32
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -413,13 +413,20 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
     const missing = () => ({ url: '', source: null });
     const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
     async function resolve(code, job) {
-        const guard = makeBackground(job.live);
+        const guard = makeBackground(job.live, job.priority);
         const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0 });
         if (guard.stopped()) return unavailable();
         const slot = Math.max(nextStart, Date.now());
         nextStart = slot + 1200;
         await wait(Math.max(0, slot - Date.now()));
         if (guard.stopped()) return unavailable();
+        if (job.image) {
+            if (guard.acceptsImage?.(code) === false) return { ...unavailable(), onDemandOnly: true };
+            try {
+                const response = await guard.forSource('image')(code);
+                return !guard.stopped() && response?.blob ? { blob: response.blob } : unavailable();
+            } catch { return unavailable(); }
+        }
         const order = [...new Set(sources())];
         const start = order.length ? sourceCursor++ % order.length : 0;
         // Balance normal traffic across the configured sources, not failover around a restriction.
@@ -456,79 +463,128 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         resolve(job.code, job).then(job.finish, job.fail).finally(() => { active = false; pump(); });
     }
 
-    return (code, visible, prioritized = !visible) => {
-        const id = String(code || '').trim().toUpperCase();
+    const get = (code, visible, prioritized = !visible, image = false) => {
+        const id = image ? String(code || '') : String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
-        const quick = sessionRead(id);
+        const cacheId = image ? 'image:' + id : id;
+        const quick = !image && sessionRead(id);
         if (quick) return Promise.resolve({ url: quick, source: null });
         const subscriber = { live: visible || (() => true), order: prioritized ? ++priorityOrder : 0 };
         const channel = !visible ? 'manual' : prioritized ? 'focused' : visible;
-        const existing = inFlight.get(id);
+        const existing = inFlight.get(cacheId);
         if (existing) {
             existing.subscribers.set(channel, subscriber);
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code: id, subscribers };
+        const job = { code: id, subscribers, image };
         job.live = () => [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
             return check?.live() ? check.order : 0;
         }));
         job.task = Promise.resolve().then(async () => {
-            const item = await read(`thumb_preview_v1_${id}`);
-            if (valid(item)) return item.value;
+            if (!image) {
+                const item = await read(`thumb_preview_v1_${id}`);
+                if (valid(item)) return item.value;
+            }
             if (!job.live()) return missing();
             return new Promise((finish, fail) => { Object.assign(job, { finish, fail }); jobs.push(job); pump(); });
-        }).finally(() => inFlight.delete(id));
-        inFlight.set(id, job);
+        }).finally(() => inFlight.delete(cacheId));
+        inFlight.set(cacheId, job);
         return job.task;
     };
+    get.image = (url, visible, prioritized = false) => get(url, visible, prioritized, true);
+    return get;
 }
 
 function laosijiPreviewBackground(request, {
     now = Date.now, wait = delay => new Promise(done => setTimeout(done, delay)),
     loadStop = () => { try { return sessionStorage.getItem('laosijiPreviewWarmStop'); } catch {} },
     saveStop = until => { try { sessionStorage.setItem('laosijiPreviewWarmStop', String(until)); } catch {} },
+    loadPace = () => { try { return sessionStorage.getItem('laosijiPreviewWarmPace'); } catch {} },
+    savePace = interval => { try { sessionStorage.setItem('laosijiPreviewWarmPace', String(interval)); } catch {} },
 } = {}) {
     const hosts = new Set(['javfree.me', 'www.javfree.me', 'javstore.net', 'www.javstore.net', 'projectjav.com', 'www.projectjav.com']);
+    const baseline = 1200, maxBytes = 4 * 1024 * 1024;
     let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0;
+    let pace = Math.max(baseline, Math.min(14400, Number(loadPace()) || baseline));
+    let recovering = Boolean(stoppedUntil), successes = 0;
     const blocked = () => now() < stoppedUntil;
-    const stop = retry => {
+    function allowed(url) {
+        return url.protocol === 'https:' && hosts.has(url.hostname) && !url.username && !url.password && !url.port;
+    }
+
+    function stop(retry) {
         const next = /^\d+$/.test(retry || '') ? now() + Number(retry) * 1000 : Date.parse(retry || '');
         stoppedUntil = Math.max(now() + 300000, next || 0);
+        pace = Math.min(14400, Math.max(3600, pace * 2));
+        recovering = true;
+        successes = 0;
         saveStop(stoppedUntil);
+        savePace(pace);
         throw new Error('Preview warmup stopped');
+    }
+
+    return (live, priority = () => 1) => {
+        const stopped = () => blocked() || !live() || recovering && !priority();
+        return {
+            stopped,
+            blocked,
+            retryAt: () => blocked() ? stoppedUntil : 0,
+            acceptsImage: input => { try { return allowed(new URL(input)); } catch { return false; } },
+            forSource(kind = 'page') {
+                let requests = 0;
+                const image = kind === 'image';
+                return async input => {
+                    if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
+                    const url = new URL(input);
+                    if (!allowed(url)) {
+                        throw new Error('Unexpected preview URL');
+                    }
+                    if (++requests > (image ? 1 : 2)) throw new Error('Preview source budget reached');
+                    const slot = Math.max(nextRequest, now());
+                    nextRequest = slot + pace;
+                    await wait(Math.max(0, slot - now()));
+                    if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
+                    let oversized = false, pending;
+                    const binary = image ? {
+                        responseType: 'arraybuffer',
+                        onprogress(event) { if (event.loaded > maxBytes) { oversized = true; pending?.abort?.(); } },
+                    } : {};
+                    pending = request(url.href, { anonymous: true, redirect: 'error', timeout: 6000, ...binary });
+                    if (oversized) pending?.abort?.();
+                    const response = await pending;
+                    if (oversized) throw new Error('Preview image too large');
+                    const headers = String(response?.responseHeaders || '');
+                    const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
+                    if (!response || !response.status || (response.status >= 300 && response.status < 400)
+                        || [401, 403, 429, 503].includes(response.status) || retry
+                        || response.finalUrl && new URL(response.finalUrl).origin !== url.origin
+                        || !image && /<input[^>]*type=["']?password\b/i.test(response.responseText || '')) stop(retry);
+                    if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
+                    let result = response;
+                    if (image) {
+                        const mime = headers.match(/^content-type:\s*(image\/(?:jpeg|png|webp|avif))(?:[;\s]|$)/im)?.[1];
+                        const bytes = response.response;
+                        if (!mime || !bytes?.byteLength || bytes.byteLength > maxBytes) throw new Error('Unsupported preview image');
+                        result = { blob: new Blob([bytes], { type: mime }) };
+                    } else if (String(response.responseText || '').length > 2 * 1024 * 1024) throw new Error('Preview not available');
+                    if (recovering) {
+                        recovering = false;
+                        stoppedUntil = 0;
+                        saveStop(0);
+                    }
+                    if (++successes >= 4) {
+                        successes = 0;
+                        pace = Math.max(baseline, Math.round(pace * .8));
+                        savePace(pace);
+                    }
+                    return result;
+                };
+            },
+        };
     };
-    return live => ({
-        stopped: () => blocked() || !live(),
-        blocked,
-        retryAt: () => blocked() ? stoppedUntil : 0,
-        forSource() {
-            let requests = 0;
-            return async input => {
-                if (blocked() || !live()) throw new Error('Preview no longer visible');
-                const url = new URL(input);
-                if (url.protocol !== 'https:' || !hosts.has(url.hostname) || url.username || url.password || url.port) throw new Error('Unexpected preview URL');
-                if (++requests > 2) throw new Error('Preview source budget reached');
-                const slot = Math.max(nextRequest, now());
-                nextRequest = slot + 1200;
-                await wait(Math.max(0, slot - now()));
-                if (blocked() || !live()) throw new Error('Preview no longer visible');
-                const response = await request(url.href, { anonymous: true, redirect: 'error', timeout: 6000 });
-                const headers = String(response?.responseHeaders || '');
-                const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
-                if (!response || !response.status || (response.status >= 300 && response.status < 400)
-                    || [401, 403, 429, 503].includes(response.status) || retry
-                    || response.finalUrl && new URL(response.finalUrl).origin !== url.origin
-                    || /<input[^>]*type=["']?password\b/i.test(response.responseText || '')) stop(retry);
-                if (!response.ok || response.status !== 200 || String(response.responseText || '').length > 2 * 1024 * 1024) {
-                    throw new Error('Preview not available');
-                }
-                return response;
-            };
-        },
-    });
 }
 
 // Observe cards, not the scroll event; don't enqueue the unseen portion of the list.

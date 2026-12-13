@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, cachedPreview, openDetail, openTools, shortcutGroups, decorateCard, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, openTools, shortcutGroups, decorateCard, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -135,6 +135,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <small data-cockpit="info-context"></small>
                 <small data-cockpit="categories"></small>
                 <small data-cockpit="reason"></small>
+                <div><small data-cockpit="warm-count" hidden></small></div>
                 <details data-cockpit="reason-details" hidden><summary>更多推荐依据</summary><ul data-cockpit="reason-list"></ul></details>
             </div>
             <div data-cockpit="card-meta" hidden></div>
@@ -175,6 +176,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const history = [];
     const pastBatches = new Set();
     const warmResults = new Map();
+    const warmedImages = new Map(), windowDone = new Set();
+    const windowLimit = 10;
+    let fillingWindow = false, refillWindow = false;
     const pending = new Map();
     const imageCache = new Map();
     const progressByWork = new Map();
@@ -469,7 +473,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (existing?.result?.url) return existing.task;
         if (existing && !foreground && !existing.foreground) return existing.task;
         const stillAhead = () => !root.hidden && !document.hidden && model.config().enabled
-            && history.slice(cursor, cursor + 6).some(work => work.code === code);
+            && history.slice(cursor, cursor + (preloadPreview ? windowLimit : 6)).some(work => work.code === code);
         const record = { result: null, foreground: !!foreground };
         const live = foreground
             ? () => foreground() && !document.hidden && model.config().enabled
@@ -486,6 +490,118 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         record.task = task;
         warmResults.set(code, record);
         return task;
+    }
+
+    function visibleWindow() {
+        return history.slice(Math.max(0, cursor), Math.max(0, cursor) + windowLimit);
+    }
+    function windowIncludes(code) {
+        return !root.hidden && !document.hidden && mode !== 'tools' && model.config().enabled
+            && visibleWindow().some(work => work.code === code);
+    }
+    function syncWarmCount() {
+        const node = get('warm-count');
+        const desired = visibleWindow();
+        node.hidden = !preloadPreview || !desired.length || mode === 'tools';
+        if (!node.hidden) {
+            const ready = desired.filter(work => warmedImages.get(work.code)?.result?.url).length;
+            node.textContent = `大图已缓存 ${ready} / ${desired.length}`;
+        }
+    }
+    function discardBuffered(code) {
+        const entry = warmedImages.get(code);
+        if (entry?.result?.url) {
+            const url = entry.result.url;
+            imageCache.delete(url);
+            URL.revokeObjectURL(url);
+        }
+        warmedImages.delete(code);
+    }
+    function trimWindow(clear = false) {
+        if (!preloadPreview) return;
+        const wanted = new Set(clear || cursor < 0 ? [] : visibleWindow().map(work => work.code));
+        for (const code of warmedImages.keys()) if (!wanted.has(code)) discardBuffered(code);
+        for (const code of warmResults.keys()) if (!wanted.has(code)) warmResults.delete(code);
+        for (const code of windowDone) if (!wanted.has(code)) windowDone.delete(code);
+        syncWarmCount();
+    }
+
+    function bufferedImage(code, url, focused, retry) {
+        if (!preloadPreview) return Promise.resolve({});
+        const existing = warmedImages.get(code);
+        if (existing?.source === url && existing.result && !(retry && !existing.result.url)) return Promise.resolve(existing.result);
+        if (existing?.source === url && existing.task && !focused) return existing.task;
+        if (existing?.source !== url) discardBuffered(code);
+        // Same URL consumers attach to a single queued transfer; foreground only promotes its order.
+        const entry = { source: url, result: null };
+        const live = () => windowIncludes(code) && (!focused || focused());
+        const task = Promise.resolve(preloadPreview(url, live, Boolean(focused))).then(result => {
+            if (warmedImages.get(code) !== entry) {
+                return warmedImages.get(code)?.task || {};
+            }
+            if (!windowIncludes(code)) {
+                warmedImages.delete(code);
+                return {};
+            }
+            entry.result = {
+                url: result?.blob ? URL.createObjectURL(result.blob) : '',
+                blocked: result?.blocked,
+                retryAt: result?.retryAt,
+                onDemandOnly: result?.onDemandOnly,
+            };
+            syncWarmCount();
+            return entry.result;
+        }, () => {
+            if (warmedImages.get(code) === entry) warmedImages.delete(code);
+            return {};
+        });
+        entry.task = task;
+        warmedImages.set(code, entry);
+        return task;
+    }
+
+    async function fillWindow() {
+        if (!preloadPreview || !warmPreview || root.hidden || document.hidden || mode === 'tools') return;
+        if (fillingWindow) { refillWindow = true; return; }
+        fillingWindow = true;
+        try {
+            for (;;) {
+                const work = visibleWindow().find(item => item.code !== current?.code && !windowDone.has(item.code));
+                if (!work || !windowIncludes(work.code)) break;
+                windowDone.add(work.code);
+                const result = await primePreview(work.code);
+                if (result?.blocked) { windowDone.delete(work.code); break; }
+                if (!windowIncludes(work.code) || !result?.url) continue;
+                const image = await bufferedImage(work.code, result.url);
+                if (image?.blocked) { windowDone.delete(work.code); break; }
+            }
+        } finally {
+            fillingWindow = false;
+            if (refillWindow) { refillWindow = false; void fillWindow(); }
+        }
+    }
+
+    function loadCurrentSheet(work, url, alive, retry = false) {
+        const currentPane = () => alive() && mode === 'preview';
+        const start = cached => {
+            if (!currentPane()) return;
+            if (cached?.blocked) {
+                retryAt = cached.retryAt || 0;
+                showCooldown();
+                get('retry').hidden = false;
+                return;
+            }
+            if (preloadPreview && !cached?.url && !cached?.onDemandOnly) {
+                get('preview').textContent = '预览大图暂不可用，已显示封面';
+                return;
+            }
+            previews = [cached?.url || url];
+            isSheet = true;
+            restoredFrame(work);
+        };
+        if (!preloadPreview) { start(); return Promise.resolve(); }
+        get('preview').textContent = '正在准备当前预览大图…';
+        return bufferedImage(work.code, url, currentPane, retry).then(start);
     }
 
     function clearTools() {
@@ -591,6 +707,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('picture').hidden = get('media-actions').hidden = mode === 'tools';
         syncCardMeta(work);
         renderShortcuts(work);
+        trimWindow();
         get('wheel-tip').hidden = !work || mode === 'tools';
         get('preview').textContent = !work ? '' : mode === 'preview' ? '三源预览已优先排队…' : '往右翻看这部的预览';
         get('title').textContent = work ? `${work.code} ${work.title || ''}` : '';
@@ -619,40 +736,45 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         exposureTimer = setTimeout(() => { if (alive() && !document.hidden) onVisible(work); }, 900);
         if (mode !== 'preview') {
             if (warmPreview && mode === 'card') {
-                for (const upcoming of history.slice(cursor, cursor + 6)) primePreview(upcoming.code);
+                if (preloadPreview) {
+                    primePreview(work.code).then(result => {
+                        if (alive() && result?.url) void bufferedImage(work.code, result.url).then(fillWindow);
+                        else if (alive() && !result?.blocked) void fillWindow();
+                    });
+                } else {
+                    for (const upcoming of history.slice(cursor, cursor + 6)) primePreview(upcoming.code);
+                }
             }
             return;
         }
         const existing = GM_getValue(scopeKey('cockpit', 'sheets'), {})[work.code];
         const sheet = model.absoluteUrl(existing?.at > Date.now() - 12 * 3600000 && existing.url || cachedPreview?.(work.code));
-        if (sheet) {
-            previews = [sheet];
-            isSheet = true;
-            restoredFrame(work);
-        }
         if (warmPreview) {
-            const foreground = !sheet ? primePreview(work.code, () => alive() && mode === 'preview') : null;
-            if (!retry) for (const upcoming of history.slice(cursor + 1, cursor + 6)) primePreview(upcoming.code);
-            if (!foreground) return;
-            foreground.then(result => {
-                if (!alive() || mode !== 'preview') return;
-                const url = model.absoluteUrl(result?.url);
-                if (url) {
-                    previews = [url];
-                    isSheet = true;
-                    restoredFrame(work);
-                } else {
-                    if (result?.blocked) {
+            if (sheet) {
+                void loadCurrentSheet(work, sheet, alive, retry).then(() => {
+                    if (alive() && get('retry').hidden) void fillWindow();
+                });
+            } else {
+                const foreground = primePreview(work.code, () => alive() && mode === 'preview');
+                foreground.then(async result => {
+                    if (!alive() || mode !== 'preview') return;
+                    const url = model.absoluteUrl(result?.url);
+                    if (url) {
+                        await loadCurrentSheet(work, url, alive, retry);
+                    } else if (result?.blocked) {
                         retryAt = result.retryAt || 0;
                         showCooldown();
                         get('retry').hidden = false;
                     } else get('preview').textContent = '暂无三源预览，已显示封面';
-                }
-            }).catch(() => {
-                if (alive() && mode === 'preview') get('preview').textContent = '三源预览暂不可用，已显示封面';
-            });
+                    if (alive() && get('retry').hidden) void fillWindow();
+                }).catch(() => {
+                    if (alive() && mode === 'preview') get('preview').textContent = '三源预览暂不可用，已显示封面';
+                });
+            }
+            if (!preloadPreview && !retry) for (const upcoming of history.slice(cursor + 1, cursor + 6)) primePreview(upcoming.code);
             return;
         }
+        if (sheet) { previews = [sheet]; isSheet = true; restoredFrame(work); }
         (sheet ? Promise.resolve([]) : loadManifest(work, alive)).then(frames => {
             if (!alive()) return;
             get('external').hidden = false;
@@ -919,6 +1041,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             externalBusy = get('external').disabled = false;
         }
     };
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !root.hidden && get('retry').hidden) void fillWindow();
+    });
     root.addEventListener('keydown', event => {
         if (document.querySelector('#jav-dialog-open-root')) return;
         if (event.key === 'Tab') {
@@ -951,6 +1076,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             anchorSession = anchor?.order?.length ? anchor : null;
             const epoch = model.config().epoch;
             if (epoch !== progressEpoch) {
+                trimWindow(true);
                 progressEpoch = epoch;
                 progressByWork.clear();
             }
