@@ -13,7 +13,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             scheduleRefresh();
         },
     });
-    const cardMetadata = laosijiJavdbMetadata({ model, actorInfoEnabled, toggleCategoryPreference, readMore: media.load });
+    const cardMetadata = laosijiJavdbMetadata({ model, actorInfoEnabled, setCategoryPreference, readMore: media.load });
+    const tagStyles = `
+        .laosiji-list-tag {font:inherit;max-width:100%;padding:2px 6px;border:1px solid #8886;border-radius:5px;
+            background:transparent;color:inherit;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
+        .laosiji-list-tag[aria-expanded="true"] {outline:1px solid currentColor}
+        .laosiji-list-tag[data-tag-direction="less"] {border-style:dashed;font-weight:700}
+        .laosiji-list-tag[data-tag-direction="less"]::before {content:"− "}
+        .laosiji-list-tag[aria-pressed="true"]::before {content:"✓ "}
+        .laosiji-tag-editor {display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;flex:1 0 100%;
+            min-width:0;box-sizing:border-box;border:1px solid #8886;border-radius:5px;padding:4px 6px}
+    `;
     const homepage = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/?)?$/i.test(location.pathname);
     const shelf = document.createElement(home ? 'details' : 'section');
     shelf.id = 'laosiji-recommendations';
@@ -70,7 +80,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-detail-tag-preferences [aria-pressed="true"], .laosiji-list-preferences [aria-pressed="true"] {
                 background:#157454;color:#fff;border-color:#157454;font-weight:700
             }
-            .laosiji-list-tag[aria-pressed="true"]::before, .laosiji-detail-tag-preferences [aria-pressed="true"]::before {content:"✓ "}
+            ${tagStyles}
         </style>
         ${home ? `<summary>${homepage ? '猜你喜欢' : '从本页为你挑选'}</summary>` : '<strong>相似作品</strong>'}
         <div class="laosiji-rec-actions">
@@ -79,6 +89,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             <button type="button" class="button is-small laosiji-rec-action" data-rec="cockpit">推荐驾驶舱</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="scope" aria-pressed="true">仅当前页</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="list-preference" hidden>偏好此片单</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="apply-tags" hidden>按新偏好重排</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="refresh">换一批</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="saved">待看</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="reset">清空推荐记录</button>
@@ -98,6 +109,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     const networkSeen = new Set();
     let view = 'recommended';
     let lastFeedback;
+    let tagsChanged = false;
     let exposed = new Set();
     let refreshTimer;
     let pendingSources = 0;
@@ -424,18 +436,28 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
-    function toggleCategoryPreference(label) {
+    function setCategoryPreference(label, direction) {
         const { enabled, epoch } = model.config();
-        if (!enabled) return;
         const code = model.categoryKey(label);
-        if (!code) return;
+        if (!enabled || !code || !['more', 'less', 'neutral'].includes(direction)) return false;
         const key = model.dataKey(epoch, 'tag', code);
-        const previous = GM_getValue(key, null);
-        if (previous) GM_deleteValue(key);
-        else GM_setValue(key, { code, label, updatedAt: Date.now() });
-        lastFeedback = { key, epoch, previous };
+        try {
+            const previous = GM_getValue(key, null);
+            const current = model.tagPreferences(previous ? [previous] : []).get(code)?.direction || 'neutral';
+            if (direction === current) return true;
+            // Older versions treat any tag record with a code as positive. Keep less records invisible to them.
+            const next = direction === 'neutral' ? null
+                : { ...(direction === 'less' ? { category: code } : { code }), label, direction, updatedAt: Date.now() };
+            if (next) GM_setValue(key, next);
+            else GM_deleteValue(key);
+            lastFeedback = { key, epoch, previous, next, tag: true };
+        } catch {
+            return false;
+        }
+        tagsChanged = true;
         stable = true;
         render();
+        return true;
     }
 
     function syncCategoryControls(preferences, enabled) {
@@ -446,15 +468,16 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             if (enabled) {
                 const signature = JSON.stringify(wanted);
                 if (selected.dataset.signature !== signature) {
-                    const buttons = wanted.map(label => {
+                    const buttons = wanted.map(({ label, direction }) => {
                         const button = document.createElement('button');
                         button.type = 'button';
                         button.className = 'button is-small laosiji-rec-action';
-                        button.textContent = label + ' ×';
-                        button.setAttribute('aria-label', '取消偏好：' + label);
+                        button.textContent = (direction === 'less' ? '少推：' : '多推：') + label + ' ×';
+                        button.setAttribute('aria-label', '取消' + button.textContent.slice(0, -2));
                         button.onclick = () => {
-                            toggleCategoryPreference(label);
-                            (selected.querySelector('button') || get('undo')).focus();
+                            if (setCategoryPreference(label, 'neutral')) {
+                                (selected.querySelector('button') || get('undo')).focus();
+                            }
                         };
                         return button;
                     });
@@ -485,31 +508,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             group.setAttribute('aria-label', '推荐类别偏好');
             host.append(group);
         }
-        const signature = JSON.stringify(labels);
-        if (group.dataset.signature !== signature) {
-            const heading = doc.createElement('span');
-            heading.textContent = '推荐偏好';
-            const buttons = labels.map(label => {
-                const button = doc.createElement('button');
-                button.type = 'button';
-                button.className = 'button is-small';
-                button.textContent = label;
-                button.onclick = event => {
-                    event?.preventDefault();
-                    event?.stopPropagation();
-                    toggleCategoryPreference(label);
-                };
-                return button;
-            });
-            group.replaceChildren(heading, ...buttons);
-            group.dataset.signature = signature;
-        }
-        for (const button of group.querySelectorAll('button')) {
-            const active = preferences.has(model.categoryKey(button.textContent));
-            button.disabled = !enabled;
-            button.title = !enabled ? '请先启用个性化推荐' : active ? '取消此类别的推荐偏好' : '后续多推荐此类别';
-            button.setAttribute('aria-pressed', String(active));
-        }
+        cardMetadata.syncTags(group, labels, preferences, enabled, doc, '推荐偏好');
     }
 
     function syncSave(button, work, savedCodes, enabled) {
@@ -618,6 +617,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             '.laosiji-popup-save {margin:6px 8px}',
             '.laosiji-detail-tag-preferences [aria-pressed=true],.laosiji-popup-save[aria-pressed=true] {background:#157454;color:white;border-color:#157454}',
             '.laosiji-detail-tag-preferences [aria-pressed=true]::before {content:"✓ "}',
+            tagStyles,
         ].join('');
         (page.head || page.documentElement).append(style);
         const update = () => {
@@ -694,6 +694,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         get('saved').textContent = view === 'saved' ? '返回推荐' : '待看';
         get('reset').hidden = !enabled && !GM_listValues().some(key => key.startsWith(model.dataPrefix));
         get('undo').hidden = !enabled || lastFeedback?.epoch !== epoch;
+        get('apply-tags').hidden = !enabled || !tagsChanged || view !== 'recommended';
         exposureObserver.disconnect();
         visibleCards.clear();
         discovery = laosijiJavdbContext(document, location);
@@ -741,6 +742,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const otherWithoutCards = discovery.section === 'other' && !available.size;
         const nativeOnly = home && (otherWithoutCards || (!available.size && pageOnly && !!(discovery.section || discovery.search)));
         get('scope').hidden = otherWithoutCards;
+        if (nativeOnly) get('apply-tags').hidden = true;
         get('cockpit').hidden = get('refresh').hidden = nativeOnly;
         if (!home || shelf.open) model.rememberWorks(current?.code ? [...listed, current] : listed, epoch);
         const data = model.collectData(epoch);
@@ -753,7 +755,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const flags = favoritesFrom(state, works);
         const savedCodes = new Set(data.saved.map(item => item.code));
         const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
-        const preferences = new Map(data.tag.map(item => [model.categoryKey(item.code), item.label]));
+        const preferences = model.tagPreferences(data.tag);
         syncCategoryControls(preferences, true);
         syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
         const viewportCards = warmViewport ? entries.filter(([, work]) => work && !isBlocked(work))
@@ -932,12 +934,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const { enabled, epoch } = model.config();
                 const cached = GM_getValue(model.dataKey(epoch, 'work', work.code), null);
                 const combined = model.mergeWork(work, cached || {});
-                const preferences = new Map(model.collectData(epoch).tag.map(item => [model.categoryKey(item.code), item.label]));
+                const preferences = model.tagPreferences(model.collectData(epoch).tag);
                 syncCardInfo(footer, combined, library(), preferences, enabled);
             },
             getContext() {
                 const origin = discovery || laosijiJavdbContext(document, location);
-                return { identity: origin.identity + ':' + pageOnly + ':' + model.config().epoch,
+                const epoch = model.config().epoch;
+                const preferences = model.tagPreferences(model.collectData(epoch).tag);
+                const signature = JSON.stringify([...preferences].map(([code, item]) => [code, item.direction]).sort());
+                return { identity: origin.identity + ':' + pageOnly + ':' + epoch + ':' + signature,
                     title: origin.title + (pageOnly ? ' · 当前页' : ' · 全部候选'), pageOnly };
             },
             onVisible(work) {
@@ -957,7 +962,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     const scoped = new Map([...works].filter(([code]) => available.has(code)));
                     return model.rank(scoped, flags, favorites, inputs, isBlocked);
                 }
-                if (data.tag.length) return model.rank(works, flags, favorites, inputs, isBlocked);
+                if (data.tag.some(item => item.direction === undefined || item.direction === 'more')) return model.rank(works, flags, favorites, inputs, isBlocked);
                 const isOfficial = work => Object.values(work.charts || {}).some(chart => chart.at > Date.now() - 172800000);
                 const boardWorks = new Map([...works].map(([code, work]) => [code, isOfficial(work) ? work : { ...work, url: '' }]));
                 const official = model.rank(boardWorks, flags, favorites, inputs, isBlocked);
@@ -966,7 +971,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         });
         cockpit.open();
     };
-    get('refresh').onclick = () => { if (view === 'recommended') excludedBatch = new Set(currentCodes); refreshSelection(); };
+    get('apply-tags').onclick = () => {
+        tagsChanged = false;
+        excludedBatch.clear();
+        refreshSelection();
+        get('refresh').focus();
+    };
+    get('refresh').onclick = () => { tagsChanged = false; if (view === 'recommended') excludedBatch = new Set(currentCodes); refreshSelection(); };
     get('saved').onclick = () => { view = view === 'saved' ? 'recommended' : 'saved'; excludedBatch.clear(); refreshSelection(); };
     get('scope').onclick = () => { pageOnly = !pageOnly; excludedBatch.clear(); refreshSelection(); };
     window.addEventListener('hashchange', () => {
@@ -979,9 +990,12 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     });
     get('undo').onclick = () => {
         if (lastFeedback?.epoch !== model.config().epoch) return;
-        const { key, previous } = lastFeedback;
-        if (previous) GM_setValue(key, previous);
-        else GM_deleteValue(key);
+        const { key, previous, next, tag } = lastFeedback;
+        if (!tag || JSON.stringify(GM_getValue(key, null)) === JSON.stringify(next)) {
+            if (previous) GM_setValue(key, previous);
+            else GM_deleteValue(key);
+            if (tag) { tagsChanged = true; stable = true; }
+        }
         lastFeedback = undefined;
         render();
     };
@@ -993,6 +1007,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             if (key.startsWith(`${model.dataPrefix}${state.epoch}.`)) GM_deleteValue(key);
         }
         networkSeen.clear();
+        tagsChanged = false;
         exposed = new Set();
         excludedBatch.clear();
         render();

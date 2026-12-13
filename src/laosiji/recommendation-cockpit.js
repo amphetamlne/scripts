@@ -555,7 +555,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             }
             return;
         }
-        if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest('select,input,textarea')) return;
+        if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest('select,input,textarea,.laosiji-tag-editor')) return;
         if ((event.key === 'ArrowRight' && mode === 'card') || (event.key === 'ArrowLeft' && mode === 'preview')) {
             event.preventDefault();
             setMode(mode === 'card' ? 'preview' : 'card');

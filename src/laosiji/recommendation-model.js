@@ -50,6 +50,19 @@ const laosijiRecommendations = (() => {
         return [...byKey.values()];
     }
 
+    function tagPreferences(items) {
+        const result = new Map();
+        for (const item of items || []) {
+            const key = categoryKey(item.code || (item.direction === 'less' ? item.category : ''));
+            // 3.5.25 entries had no direction and always meant “more”.
+            const direction = item.direction === undefined ? 'more' : item.direction;
+            if (key && ['more', 'less'].includes(direction)) {
+                result.set(key, { label: clean(item.label || item.code || item.category), direction });
+            }
+        }
+        return result;
+    }
+
     function record(code, update) {
         const { enabled, epoch } = config();
         if (!enabled || !code) return;
@@ -72,7 +85,9 @@ const laosijiRecommendations = (() => {
             const type = key.slice(prefix.length).split('.', 1)[0];
             if (!Object.hasOwn(groups, type)) continue;
             const value = GM_getValue(key, null);
-            if (value?.code) groups[type].push({ key, ...value });
+            if (value?.code || (type === 'tag' && value?.direction === 'less' && value.category)) {
+                groups[type].push({ key, ...value });
+            }
         }
         const cutoff = Date.now() - 45 * day;
         for (const [type, limit] of [['event', 1000], ['work', 700]]) {
@@ -192,7 +207,7 @@ const laosijiRecommendations = (() => {
         for (const item of feedback.values()) {
             if (!isBlocked(works.get(item.code))) {
                 if (item.action && item.updatedAt > now - 21 * day) strong.add(item.code);
-                learn(works.get(item.code), { save: 5, more: 5, watched: 1.5, dismiss: -1 }[item.action],
+                learn(works.get(item.code), { save: 5, more: 5, watched: 1.5 }[item.action],
                     { save: '加入待看', more: '请求多推荐类似', watched: '标记已看' }[item.action]);
             }
         }
@@ -228,7 +243,7 @@ const laosijiRecommendations = (() => {
                 if (count >= 2 && count > (listSignals.get(key)?.count || 0)) listSignals.set(key, { list: preferredLists.get(id), count });
             }
         }
-        const preferredTags = new Set((data.tag || []).map(item => categoryKey(item.code)));
+        const preferences = tagPreferences(data.tag);
         const ranked = [];
         for (const work of works.values()) {
             const flags = library.get(work.code);
@@ -254,13 +269,17 @@ const laosijiRecommendations = (() => {
             const listBoost = member ? 1.65 : tagMatch ? Math.min(0.9, listSignals.get(tagMatch.key).count * 0.2) : 0;
             const charts = Object.entries(work.charts || {}).filter(([, entry]) => entry.at > now - 2 * day);
             const chartBoost = charts.length ? Math.min(0.6, charts.length * 0.18 + 0.18 / Math.sqrt(charts[0][1].position)) : 0;
-            const matchedPreferences = categoryNames(work.tags || []).filter(label => preferredTags.has(categoryKey(label)));
+            const tags = categoryNames(work.tags || []);
+            const matchedPreferences = tags.filter(label => preferences.get(categoryKey(label))?.direction === 'more');
+            const lessTags = tags.filter(label => preferences.get(categoryKey(label))?.direction === 'less');
             const preferenceBoost = Math.min(2.4, matchedPreferences.length * 1.2);
-            const score = interest * 2.2 + qualityScore + listBoost + chartBoost + preferenceBoost - repeats;
+            const preferencePenalty = Math.min(4.8, lessTags.length * 2.4);
+            const score = interest * 2.2 + qualityScore + listBoost + chartBoost + preferenceBoost - preferencePenalty - repeats;
             const top = related[0];
             const labels = { actor: '常看的演员', tag: '你常看的标签', series: '你关注的系列', maker: '你常看的片商', prefix: '与近期兴趣相关' };
             const reason = top?.value >= 0.22 ? labels[top.group] : votes >= 40 && quality >= 3.85 ? '评分高，评价人数多' : '发现新作品';
             const reasons = [];
+            if (lessTags.length) reasons.push(`含已少推的类别 · ${lessTags.slice(0, 3).join('、')}`);
             if (matchedPreferences.length) reasons.push(`你偏好的类别 · ${matchedPreferences.slice(0, 3).join('、')}`);
             if (member) reasons.push(`来自你偏好的片单「${member.title}」`);
             else if (tagMatch) {
@@ -284,7 +303,8 @@ const laosijiRecommendations = (() => {
             if (charts.length) reasons.push(charts.slice(0, 3).map(([label, entry]) => `${label}第 ${entry.position} 名`).join(' · '));
             const topics = related.filter(item => ['actor', 'tag', 'series'].includes(item.group)).map(item => item.key);
             const uncertainty = topics.length ? Math.max(...topics.map(key => 1 / Math.sqrt(1 + (exposure.get(key) || 0)))) : 0.4;
-            ranked.push({ ...work, score, exploreScore: qualityScore + uncertainty * 1.25 + interest * 0.35 + listBoost * 0.25 + preferenceBoost - repeats,
+            ranked.push({ ...work, score, exploreScore: qualityScore + uncertainty * 1.25 + interest * 0.35 + listBoost * 0.25 + preferenceBoost - preferencePenalty - repeats,
+                lessTags,
                 reason: reasons[0] || reason, reasons, unseen: !activity?.exposed, topics,
                 actors: related.filter(item => item.group === 'actor').map(item => item.key) });
         }
@@ -309,8 +329,11 @@ const laosijiRecommendations = (() => {
             if (exploreSlots.has(result.length)) {
                 const distinct = work => work.topics.some(topic => !usedTopics.has(topic));
                 const eligible = varied.length ? varied : ranked;
-                const pool = eligible.filter(work => work.unseen && distinct(work));
-                const options = (pool.length ? pool : eligible.filter(work => work.unseen))
+                const unseen = eligible.filter(work => work.unseen);
+                const unrestricted = unseen.filter(work => !work.lessTags.length);
+                const explorationPool = unrestricted.length ? unrestricted : unseen;
+                const pool = explorationPool.filter(distinct);
+                const options = (pool.length ? pool : explorationPool)
                     .sort((a, b) => b.exploreScore - a.exploreScore).slice(0, exploreEvery);
                 if (options.length) {
                     take(options[Math.floor(random() * options.length)], true);
@@ -528,6 +551,6 @@ const laosijiRecommendations = (() => {
 
     return { javdb, config, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
         record, collectData, mergeWork, rememberWorks, features, rank, monitorPlayback, trackPopup, sessionId, cardNavigation,
-        categoryKey, categoryNames, categories,
+        categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();

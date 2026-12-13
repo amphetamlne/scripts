@@ -114,11 +114,17 @@ async function run(browser) {
     await visit(origin + '/');
     const ordinary = page.locator('.movie-list > .item[data-code="TEST-01"]');
     const rec = page.locator('.laosiji-rec-card[data-code="TEST-01"]');
-    const tag = (card, name) => card.locator('.laosiji-list-tags button.laosiji-list-tag').filter({ hasText: name });
+    const tag = (card, name) => card.locator('.laosiji-list-tags > button.laosiji-list-tag').filter({ hasText: name });
     const save = card => card.locator('button').filter({ hasText: '加入待看' });
     const pressed = async (node, value) => assert.equal(await node.getAttribute('aria-pressed'), String(value));
     const frame = page.frameLocator('.jav-dialog-open-frame');
-    const popupTag = label => frame.locator('.laosiji-detail-tag-preferences button').filter({ hasText: label });
+    const popupTag = label => frame.locator('.laosiji-detail-tag-preferences > button').filter({ hasText: label });
+    const choose = async (surface, chip, action) => {
+        await chip.click();
+        const editor = surface.locator('.laosiji-tag-editor');
+        await editor.getByRole('button', {name: action, exact: true}).click();
+        assert.equal(await chip.getAttribute('aria-expanded'), 'false');
+    };
     const popupSave = frame.locator('button.laosiji-popup-save');
     const open = async card => {
         await card.locator('.jav-card-cover').click();
@@ -155,9 +161,14 @@ async function run(browser) {
             ['加入待看', '多推类似', '不感兴趣']);
         await checkBounds(item);
     }
-    await tag(ordinary, 'Slate').click();
+    await choose(ordinary, tag(ordinary, 'Slate'), '多推这个标签');
     await pressed(tag(rec, 'Slate'), true);
-    await tag(rec, 'Slate').click();
+    await choose(rec, tag(rec, 'Slate'), '少推这个标签');
+    assert.equal(await tag(ordinary, 'Slate').getAttribute('data-tag-direction'), 'less');
+    assert.equal(await page.locator('[data-rec="tag-preferences"]').getByRole('button', {name: '取消少推：Slate'}).count(), 1);
+    await page.locator('[data-rec="undo"]').click();
+    await pressed(tag(ordinary, 'Slate'), true);
+    await choose(rec, tag(rec, 'Slate'), '取消标签偏好');
     await pressed(tag(ordinary, 'Slate'), false);
     await feedback(ordinary, '多推类似').click();
     await pressed(feedback(rec, '已记录偏好'), true);
@@ -170,12 +181,12 @@ async function run(browser) {
     assert.deepEqual(requests, [origin + '/']);
     const batch = () => page.locator('.laosiji-rec-card').evaluateAll(cards => cards.map(card => card.dataset.code));
     const initial = await batch();
-    await tag(ordinary, 'Azure').click();
+    await choose(ordinary, tag(ordinary, 'Azure'), '多推这个标签');
     await pressed(tag(ordinary, 'Azure'), true);
     await pressed(tag(rec, 'Azure'), true);
-    await tag(rec, 'Azure').click();
+    await choose(rec, tag(rec, 'Azure'), '取消标签偏好');
     await pressed(tag(ordinary, 'Azure'), false);
-    await tag(rec, 'Azure').click();
+    await choose(rec, tag(rec, 'Azure'), '多推这个标签');
     assert.deepEqual(await batch(), initial);
     await save(ordinary).click();
     assert.equal(await save(rec).textContent(), '已加入待看');
@@ -185,7 +196,7 @@ async function run(browser) {
     await pressed(popupTag('Gold'), false);
     assert.equal(await popupSave.textContent(), '已加入待看');
     await popupSave.click();
-    await popupTag('Gold').click();
+    await choose(frame, popupTag('Gold'), '多推这个标签');
     await pressed(popupTag('Gold'), true);
     await page.locator('.jav-dialog-open-close').click();
     assert.equal(await save(ordinary).textContent(), '加入待看');
@@ -194,8 +205,9 @@ async function run(browser) {
     await save(rec).click();
     await open(ordinary);
     await pressed(popupTag('Gold'), true);
-    await popupTag('Azure').click();
-    await pressed(popupTag('Azure'), false);
+    await choose(frame, popupTag('Azure'), '少推这个标签');
+    assert.equal(await popupTag('Azure').getAttribute('data-tag-direction'), 'less');
+    assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
     await frame.getByText('Next', { exact: true }).click();
     await pressed(popupTag('Silver'), false);
     assert.equal(await popupSave.textContent(), '加入待看');
@@ -208,8 +220,8 @@ async function run(browser) {
     assert.equal(await popupTag('Gold').count(), 0);
     await page.keyboard.press('Escape');
     await page.locator('.jav-dialog-open-frame').waitFor({ state: 'detached' });
-    await pressed(tag(ordinary, 'Azure'), false);
-    await pressed(tag(rec, 'Azure'), false);
+    assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
+    assert.equal(await tag(rec, 'Azure').getAttribute('data-tag-direction'), 'less');
     for (const target of [ordinary, rec]) {
         await target.locator('details.laosiji-card-metadata summary').click();
         const actor = id => target.locator('.laosiji-actor[data-actor-id="' + id + '"]');
@@ -243,15 +255,16 @@ async function run(browser) {
     // Only explicit choices persist. Ranking reasons update on a fresh batch.
     await visit(origin + '/');
     await pressed(tag(ordinary, 'Gold'), true);
-    await pressed(tag(ordinary, 'Azure'), false);
+    assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
+    assert.match(await rec.textContent(), /含已少推的类别 · Azure/);
     assert.match(await rec.textContent(), /你偏好的类别 · Gold/);
     // Standalone details already request the first category list. Fulfill it in memory.
     const genreLoaded = page.waitForResponse(genre);
     await visit(standalone);
     await genreLoaded;
-    const gold = page.locator('.laosiji-detail-tag-preferences button').filter({ hasText: 'Gold' });
+    const gold = page.locator('.laosiji-detail-tag-preferences > button').filter({ hasText: 'Gold' });
     await pressed(gold, true);
-    await gold.click();
+    await choose(page, gold, '取消标签偏好');
     await pressed(gold, false);
     await visit(origin + '/');
     await pressed(tag(rec, 'Gold'), false);
@@ -274,6 +287,19 @@ async function run(browser) {
     await mode('card').click();
     assert.equal(await cockpit.locator('iframe').count(), 0);
     await pressed(mode('card'), true);
+    const cockpitChip = tag(cockpit, "Gold");
+    const cockpitLabel = await cockpitChip.textContent();
+    const cockpitRequests = requests.length;
+    await cockpitChip.click();
+    await page.keyboard.press('Escape');
+    assert.equal(await cockpit.isVisible(), true);
+    assert.equal(await cockpitChip.getAttribute('aria-expanded'), 'false');
+    await choose(cockpit, cockpitChip, '少推这个标签');
+    assert.equal(await cockpitChip.getAttribute('data-tag-direction'), 'less');
+    assert.equal(await cockpit.locator('[data-cockpit="title"]').textContent(), current);
+    const source = current.includes('TEST-01') ? ordinary : page.locator('.movie-list > .item[data-code="TEST-02"]');
+    assert.equal(await tag(source, cockpitLabel).getAttribute('data-tag-direction'), 'less');
+    assert.equal(requests.length, cockpitRequests);
     assert.deepEqual(errors, []);
     console.log('PASS: offline cards, popup loads, state sync, actor isolation and full stills and inline cockpit tools');
 }

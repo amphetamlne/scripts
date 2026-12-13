@@ -36,6 +36,7 @@ class Element {
         this.children.push(...items);
     }
     replaceChildren(...items) { this.children = []; this.append(...items); }
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
     get firstElementChild() { return this.children[0]; }
     get lastElementChild() { return this.children.at(-1); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -248,7 +249,12 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     const buttons = page.row.querySelectorAll('button');
     assert.deepEqual(buttons.map(node => node.textContent), ['Ｔａｇ A', 'Tag B']);
     const key = page.key('tag.tag a');
-    buttons[0].onclick();
+    const choose = (chip, label) => {
+        chip.click();
+        const editor = chip.parentElement.querySelector('.laosiji-tag-editor');
+        editor.querySelectorAll('button').find(button => button.textContent === label).click();
+    };
+    choose(buttons[0], '多推这个标签');
     assert.equal(page.values.get(key).label, 'Ｔａｇ A');
     assert.equal(buttons[0].attributes.get('aria-pressed'), 'true');
     assert.equal(page.values.has(page.key('tag.tag b')), false);
@@ -257,15 +263,29 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     assert.equal(original[0].getAttribute('href'), '/tags?c1=1');
     page.control('undo').onclick();
     assert.equal(buttons[0].attributes.get('aria-pressed'), 'false');
-    buttons[0].onclick();
+    choose(buttons[0], '少推这个标签');
+    assert.equal(page.values.get(key).direction, 'less');
+    assert.equal(page.values.get(key).code, undefined);
+    assert.equal(buttons[0].dataset.tagDirection, 'less');
     page.control('tag-preferences').querySelector('button').onclick();
     assert.equal(page.values.has(key), false);
     page.control('undo').onclick();
-    assert.equal(page.values.has(key), true);
+    assert.equal(page.values.get(key).direction, 'less');
+    choose(buttons[0], '多推这个标签');
+    assert.equal(buttons[0].dataset.tagDirection, 'more');
+    page.control('undo').onclick();
+    assert.equal(buttons[0].dataset.tagDirection, 'less');
+    const before = page.values.get(key);
+    choose(buttons[0], '少推这个标签');
+    assert.equal(page.values.get(key), before, 'a repeated choice must not overwrite undo');
+    choose(buttons[0], '取消标签偏好');
+    assert.equal(page.values.has(key), false);
+    page.control('undo').onclick();
+    assert.equal(page.values.get(key).direction, 'less');
     page.control('enable').onclick();
     assert.equal(buttons[0].disabled, true);
     assert.equal(page.control('tag-preferences').hidden, true);
-    buttons[1].onclick();
+    buttons[1].click();
     assert.equal(page.values.has(page.key('tag.tag b')), false);
 });
 
@@ -285,6 +305,36 @@ test('只对规范化后精确相同的类别加分，黑名单和候选范围�
     const plain = page.model.rank(works, new Map(), [], {...data, limit: 10}, () => false, () => 0)
         .find(work => work.code === 'A-1');
     assert.ok(!plain.reasons.some(reason => reason.includes('偏好的类别')));
+});
+
+test('少推只惩罚精确标签，不被探索槽绕开，不是屏蔽也不累加重复标签', () => {
+    const {model} = rankingPage();
+    const works = new Map([
+        ['A-1', {code: 'A-1', url: '/a', tags: ['  ＴＡＧ X ', 'tag x', 'Gold'], rating: 5, votes: 1000}],
+        ['B-1', {code: 'B-1', url: '/b', tags: ['tag x extra']}],
+        ['C-1', {code: 'C-1', url: '/c', tags: ['Other']}],
+        ['D-1', {code: 'D-1', url: '/d', tags: ['tag x', 'Gold'], rating: 5, votes: 1000}],
+    ]);
+    const tag = [{category: 'tag x', direction: 'less'}, {code: 'gold'}];
+    const data = {feedback: [], event: [], tag, limit: 4};
+    const rank = input => model.rank(works, new Map(), [], input, () => false, () => 0.99);
+    const baseline = rank({...data, tag: [tag[1]]});
+    const ranked = rank(data);
+    const find = (items, code) => items.find(item => item.code === code);
+    for (const code of ['A-1', 'D-1']) {
+        const before = find(baseline, code), after = find(ranked, code);
+        assert.ok(Math.abs(before.score - after.score - 2.4) < 1e-10);
+        assert.ok(Math.abs(before.exploreScore - after.exploreScore - 2.4) < 1e-10);
+        assert.match(after.reasons.join(' '), /含已少推的类别/);
+    }
+    assert.equal(find(ranked, 'B-1').score, find(baseline, 'B-1').score);
+    assert.equal(ranked[1].exploration, true);
+    assert.equal(ranked[1].lessTags.length, 0);
+    assert.deepEqual([...ranked.map(item => item.code)].sort(), [...works.keys()]);
+    const dismissed = model.rank(works, new Map(), [],
+        {...data, feedback: [{code: 'A-1', action: 'dismiss'}]}, () => false, () => 0);
+    assert.equal(find(dismissed, 'A-1'), undefined);
+    assert.equal(find(dismissed, 'D-1').score, find(ranked, 'D-1').score);
 });
 
 test('普通卡复用待看，显示原生和缓存标签，动态新增及重复渲染不会复制控件', () => {
@@ -330,6 +380,7 @@ test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览�
     const tagButton = ordinary.querySelector('.laosiji-list-tags').children[7];
     assert.equal(tagButton.textContent, 'Category 8');
     tagButton.click();
+    ordinary.querySelector('.laosiji-tag-editor').querySelector('button').click();
     assert.equal(tagButton.getAttribute('aria-pressed'), 'true');
     action('多推类似').click();
     assert.equal(page.values.get(page.key('feedback.' + code)).action, 'more');
@@ -344,6 +395,25 @@ test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览�
     assert.ok(action('已记录偏好'));
     assert.ok(page.button(code, '已记录偏好'));
     assert.equal(page.requests(), count);
+});
+
+test('调整标签不打断当前卡序，显式重排使用原候选且不清空待看', () => {
+    const page = rankingPage(['A-1', 'B-2'], {native: {'A-1': [['Daily', 'c1=4']]}});
+    const [first] = page.list.children;
+    const order = () => page.entries().map(card => card.dataset.code);
+    assert.equal(order()[0], 'A-1');
+    page.button('A-1', '加入待看').click();
+    const requests = page.requests();
+    const chip = first.querySelector('.laosiji-list-tags').querySelector('button');
+    chip.click();
+    first.querySelector('.laosiji-tag-editor').querySelectorAll('button')[1].click();
+    assert.equal(order()[0], 'A-1');
+    assert.equal(page.control('apply-tags').hidden, false);
+    page.control('apply-tags').onclick();
+    assert.equal(order()[0], 'B-2');
+    assert.equal(page.control('apply-tags').hidden, true);
+    assert.equal(page.values.get(page.key('saved.A-1')).saved, true);
+    assert.equal(page.requests(), requests);
 });
 
 test('只有缓存标签时仍展示，暂停或折叠列表不会额外请求标签', () => {

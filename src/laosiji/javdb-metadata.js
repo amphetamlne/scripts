@@ -1,7 +1,7 @@
 // The parent owns storage and feedback. Only its own detail dialog calls this hook.
 let laosijiMountPopupPreferences;
 
-function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actorInfoEnabled }) {
+function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInfoEnabled }) {
     const profiles = new Map();
     const actorId = value => /^[a-zA-Z0-9_-]+$/.test(value || '') ? value : '';
     let epoch;
@@ -64,35 +64,111 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
         return actors;
     }
 
-    function syncTags(host, labels, preferences, enabled) {
+    const tagState = { more: '多推', less: '少推', neutral: '未设置' };
+
+    // Reuse the same inline editor on all surfaces, including same-origin popup documents.
+    function syncTags(host, labels, preferences, enabled, doc = document, heading = '') {
+        const close = restoreFocus => {
+            const editor = host._tagEditor;
+            if (!editor) return;
+            editor.row.remove();
+            host._tagEditor = null;
+            editor.chip.setAttribute('aria-expanded', 'false');
+            if (restoreFocus) editor.chip.focus();
+        };
+        if (!host._tagFocusBound) {
+            host._tagFocusBound = true;
+            host.addEventListener('focusout', event => {
+                if (event.relatedTarget && !host.contains(event.relatedTarget)) close(false);
+            });
+        }
         const signature = JSON.stringify(labels);
         if (host.dataset.signature !== signature) {
+            close(false);
             const items = labels.map(label => {
-                const button = document.createElement('button');
-                button.className = 'laosiji-list-tag';
-                button.type = 'button';
-                button.textContent = label;
-                button.onclick = event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    toggleCategoryPreference(label);
+                const chip = doc.createElement('button');
+                chip.className = 'laosiji-list-tag';
+                chip.type = 'button';
+                chip.textContent = label;
+                chip.setAttribute('aria-expanded', 'false');
+                chip.onclick = event => {
+                    event?.preventDefault();
+                    event?.stopPropagation();
+                    if (!model.config().enabled || chip.disabled) return;
+                    const shouldOpen = host._tagEditor?.chip !== chip;
+                    close(false);
+                    if (!shouldOpen) return;
+                    const row = doc.createElement('span');
+                    row.className = 'laosiji-tag-editor';
+                    row.setAttribute('role', 'group');
+                    row.setAttribute('aria-label', label + ' · 推荐偏好');
+                    row.addEventListener('keydown', event => {
+                        if (event.key !== 'Escape') return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        close(true);
+                    });
+                    const state = doc.createElement('span');
+                    state.textContent = label;
+                    const status = doc.createElement('span');
+                    status.setAttribute('role', 'status');
+                    const options = new Map(Object.entries({ more: '多推这个标签', less: '少推这个标签', neutral: '取消标签偏好' })
+                        .map(([direction, text]) => {
+                            const button = doc.createElement('button');
+                            button.className = 'laosiji-list-tag';
+                            button.type = 'button';
+                            button.textContent = text;
+                            button.onclick = event => {
+                                event?.preventDefault();
+                                event?.stopPropagation();
+                                if (!setCategoryPreference(label, direction)) {
+                                    status.textContent = '未能保存标签偏好';
+                                    return;
+                                }
+                                close(true);
+                            };
+                            return [direction, button];
+                        }));
+                    row.append(state, ...options.values(), status);
+                    host.append(row);
+                    host._tagEditor = { chip, row, options };
+                    chip.setAttribute('aria-expanded', 'true');
+                    updateEditor();
+                    options.get(chip.dataset.tagDirection === 'neutral' ? 'more' : chip.dataset.tagDirection).focus();
                 };
-                return button;
+                return chip;
             });
             if (!items.length) {
-                const hint = document.createElement('span');
+                const hint = doc.createElement('span');
                 hint.textContent = '标签未加载';
                 items.push(hint);
             }
+            if (heading) {
+                const title = doc.createElement('span');
+                title.textContent = heading;
+                items.unshift(title);
+            }
             host.replaceChildren(...items);
+            host._tagChips = items.filter(node => node.className === 'laosiji-list-tag');
             host.dataset.signature = signature;
         }
-        for (const button of host.querySelectorAll('button')) {
-            const on = preferences.has(model.categoryKey(button.textContent));
-            button.disabled = !enabled;
-            button.setAttribute('aria-pressed', String(on));
-            button.title = !enabled ? '请先启用个性化推荐' : on ? '已感兴趣，点击取消' : '对这个类别感兴趣';
-            button.setAttribute('aria-label', button.textContent + ' · ' + button.title);
+        if (!enabled) close(false);
+        for (const chip of host._tagChips) {
+            const direction = preferences.get(model.categoryKey(chip.textContent))?.direction || 'neutral';
+            chip.disabled = !enabled;
+            chip.dataset.tagDirection = direction;
+            chip.setAttribute('aria-pressed', String(direction === 'more'));
+            chip.title = !enabled ? '请先启用个性化推荐' : tagState[direction] + '，点击调整';
+            chip.setAttribute('aria-label', chip.textContent + ' · ' + chip.title);
+        }
+        updateEditor();
+
+        function updateEditor() {
+            const editor = host._tagEditor;
+            if (!editor) return;
+            for (const [direction, button] of editor.options) {
+                button.setAttribute('aria-pressed', String(direction === editor.chip.dataset.tagDirection));
+            }
         }
     }
 
@@ -125,13 +201,14 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
             details.open = false;
             footer.dataset.work = work.code;
             delete footer.dataset.labels;
+            delete tags.dataset.signature;
         }
         const known = model.categoryNames(work.tags || []);
         // Keep buttons still while a user is interacting with the card.
         const signature = JSON.stringify(known);
         if (footer.dataset.labels !== signature) {
             footer.dataset.labels = signature;
-            const preferred = label => preferences.has(model.categoryKey(label));
+            const preferred = label => preferences.get(model.categoryKey(label))?.direction === 'more';
             footer._labels = [...known.filter(preferred), ...known.filter(label => !preferred(label))];
         }
         const labels = footer._labels;
@@ -182,5 +259,5 @@ function laosijiJavdbMetadata({ model, toggleCategoryPreference, readMore, actor
             load.textContent = result === '已取消' ? '读取本片类别与演员' : result;
         };
     }
-    return { readActors, observeProfiles, createFooter, syncFooter };
+    return { readActors, observeProfiles, createFooter, syncFooter, syncTags };
 }
