@@ -172,9 +172,9 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         }
     }
 
-    function createFooter() {
+    function createFooter({ dense = false } = {}) {
         const footer = document.createElement('div');
-        footer.className = 'laosiji-list-preferences';
+        footer.className = 'laosiji-list-preferences' + (dense ? ' laosiji-list-dense' : '');
         footer.setAttribute('data-no-dialog-open', '');
         const tags = document.createElement('span');
         tags.className = 'laosiji-list-tags';
@@ -193,9 +193,11 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         return footer;
     }
 
-    function syncFooter(footer, work, state, preferences, enabled, spotlightMissing = false) {
+    function syncFooter(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget) {
         resetIfNeeded();
-        const [tags, details] = footer.children;
+        const [inlineTags, details] = footer.children;
+        const tags = tagTarget || inlineTags;
+        inlineTags.hidden = !!tagTarget;
         const [summary, cast, load] = details.children;
         const known = model.categoryNames(work.tags || []);
         if (footer.dataset.work !== work.code) {
@@ -215,11 +217,16 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         syncTags(tags, labels, preferences, enabled);
 
         const actors = actorsFor(work, state, enabled);
+        const dense = footer.classList.contains('laosiji-list-dense');
         const actorSignature = JSON.stringify([labels.length, actors]);
         if (cast.dataset.signature !== actorSignature) {
             const names = actors.slice(0, 2).map(actor => actor.name).join('、');
-            summary.textContent = '类别与演员'
-                + (names ? ' · ' + names + (actors.length > 2 ? ' 等' : '') : '');
+            const castSummary = '类别与演员' + (names ? ' · ' + names + (actors.length > 2 ? ' 等' : '') : '');
+            summary.textContent = dense ? '资料' + (labels.length > 3 ? ` +${labels.length - 3}` : '') : castSummary;
+            if (dense) {
+                summary.setAttribute('aria-label', '资料：' + castSummary + (labels.length ? `，共 ${labels.length} 个标签` : ''));
+                summary.title = castSummary + '、剧照和推荐理由';
+            }
             const rows = actors.map(({ id, name, facts }) => {
                 const row = document.createElement('div');
                 row.className = 'laosiji-actor';

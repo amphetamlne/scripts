@@ -256,3 +256,31 @@ test('来自既有三源的外部 CDN 只能走浏览器 CORS，拒绝后不会�
     assert.equal(guard.acceptsImage('https://reject.fixture.example.org/other.jpg','javfree'),false);
     assert.deepEqual(cross,[good,reject]);
 });
+
+test('503 without Retry-After slows the shared lane but does not embargo a focused retry', async () => {
+    let time = 1000, savedStop = 0;
+    const calls = [];
+    const guard = laosijiPreviewBackground(async url => {
+        calls.push({url,time});
+        return url.endsWith('/transient') ? {status:503,finalUrl:url}
+            : {status:200,ok:true,finalUrl:url,responseText:'fixture'};
+    }, {now:()=>time,wait:async delay=>{time += delay;},loadStop:()=>0,loadPace:()=>0,
+        saveStop:until=>{savedStop=until;},savePace:()=>{}});
+    const before = guard(()=>true,()=>1);
+    const base = 'https://projectjav.com/';
+    await assert.rejects(before.forSource()(base+'transient'), /temporarily unavailable/);
+    assert.equal(before.softPause(),true);
+    assert.equal(before.retryAt(),0);
+    assert.equal(savedStop,0);
+    const background = guard(()=>true,()=>0);
+    assert.equal(background.stopped(),true);
+    await assert.rejects(background.forSource()(base+'no-auto'));
+    const focused = guard(()=>true,()=>2);
+    assert.equal(focused.stopped(),false);
+    await focused.forSource()(base+'user');
+    assert.equal(calls.length,2);
+    assert.ok(calls[1].time - calls[0].time >= 3600);
+    time += 20000;
+    await background.forSource()(base+'resume');
+    assert.equal(calls.length,3);
+});

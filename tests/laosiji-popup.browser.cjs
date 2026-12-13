@@ -211,6 +211,10 @@ async function run(browser) {
     await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '5'));
     await checkActionBar(ordinary, true);
     await checkActionBar(rec, true);
+    for (const item of [ordinary, rec]) {
+        assert.ok((await item.locator('.laosiji-list-dense').boundingBox()).height <= 88);
+    }
+    assert.ok((await page.locator('.movie-list > .item[data-code="TEST-03"] .laosiji-list-dense').boundingBox()).height <= 61);
     await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '2'));
     await page.setViewportSize({ width: 390, height: 800 });
     const dynamic = page.locator('.movie-list > .item[data-code="TEST-03"]');
@@ -225,7 +229,15 @@ async function run(browser) {
     const feedback = (card, label) => card.locator('.laosiji-feedback-actions').getByRole('button', { name: label, exact: true });
     for (const item of [ordinary, rec]) {
         assert.equal(await item.locator('.laosiji-list-tags button').count(), 8);
+        const details = item.locator('.laosiji-card-metadata > summary');
+        assert.equal(await details.textContent(), '资料 +5');
+        assert.equal(await tag(item, 'Azure').isVisible(), true);
+        assert.equal(await tag(item, 'Slate').isVisible(), false);
+        assert.equal(await item.locator('.laosiji-card-stills > summary').isVisible(), false);
+        await details.focus();
+        await page.keyboard.press('Enter');
         assert.equal(await tag(item, 'Slate').isVisible(), true);
+        assert.equal(await item.locator('.laosiji-card-stills > summary').isVisible(), true);
         assert.deepEqual(await item.locator('.laosiji-feedback-actions button').allTextContents(),
             ['加入待看', '多推类似', '不感兴趣']);
         await checkBounds(item);
@@ -303,7 +315,8 @@ async function run(browser) {
     assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
     assert.equal(await tag(rec, 'Azure').getAttribute('data-tag-direction'), 'less');
     for (const target of [ordinary, rec]) {
-        await target.locator('details.laosiji-card-metadata summary').click();
+        const metadata = target.locator('details.laosiji-card-metadata');
+        if (await metadata.getAttribute('open') === null) await metadata.locator(':scope > summary').click();
         const actor = id => target.locator('.laosiji-actor[data-actor-id="' + id + '"]');
         assert.match(await actor('a1').innerText(), /190cm/);
         assert.doesNotMatch(await actor('b2').innerText(), /190cm/);
@@ -311,7 +324,7 @@ async function run(browser) {
     }
     assert.equal(page.url(), origin + '/');
     assert.deepEqual(requests, [origin + '/', popup, popup, next, native]);
-    await dynamic.locator('details.laosiji-card-metadata summary').click();
+    await dynamic.locator('details.laosiji-card-metadata > summary').click();
     await dynamic.locator('.laosiji-load-metadata').click();
     await tag(dynamic, 'Azure').waitFor();
     const expected = [origin + '/', popup, popup, next, native, third];
@@ -369,7 +382,25 @@ async function run(browser) {
     await page.setViewportSize({width:1912,height:914});
     await mode('card').click();
     const current = await cockpit.locator('[data-cockpit="title"]').textContent();
-    assert.ok(await cockpit.locator('[data-cockpit="card-meta"] button.laosiji-list-tag').first().isVisible());
+    const tagPanel = cockpit.locator('footer [data-cockpit="tag-controls"]');
+    const toggleTags = tagPanel.locator(':scope > summary');
+    assert.equal(await tagPanel.getAttribute('open'), null);
+    assert.equal(await cockpit.locator('[data-cockpit="card-meta"] button.laosiji-list-tag').count(), 0);
+    const mediaBefore = await cockpit.locator('[data-cockpit="media"]').boundingBox();
+    await page.keyboard.press('t');
+    const footerChip = tagPanel.locator('[data-cockpit="tags"] > button').first();
+    await footerChip.waitFor();
+    assert.equal(await footerChip.evaluate(node => node === document.activeElement), true);
+    assert.deepEqual(await cockpit.locator('[data-cockpit="media"]').boundingBox(), mediaBefore);
+    await footerChip.press('Enter');
+    const tagEditor = tagPanel.locator('.laosiji-tag-editor');
+    await tagEditor.waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await tagEditor.count(), 0);
+    assert.ok(await footerChip.isVisible());
+    await page.keyboard.press('Escape');
+    assert.equal(await tagPanel.getAttribute('open'), null);
+    assert.equal(await toggleTags.isVisible(), true);
     const links = cockpit.locator('[data-cockpit="shortcuts"]');
     const primary = links.getByRole('link', {name:'Fixture A'});
     assert.match(await primary.getAttribute('href'), /q=TEST-0[12]$/);
@@ -390,6 +421,7 @@ async function run(browser) {
     await mode('card').click();
     assert.equal(await cockpit.locator('iframe').count(), 0);
     await pressed(mode('card'), true);
+    await toggleTags.click();
     const cockpitChip = tag(cockpit, "Gold");
     const cockpitLabel = await cockpitChip.textContent();
     const cockpitRequests = requests.length;
@@ -403,6 +435,8 @@ async function run(browser) {
     const source = current.includes('TEST-01') ? ordinary : page.locator('.movie-list > .item[data-code="TEST-02"]');
     assert.equal(await tag(source, cockpitLabel).getAttribute('data-tag-direction'), 'less');
     assert.equal(requests.length, cockpitRequests);
+    await page.keyboard.press('Escape');
+    assert.equal(await tagPanel.getAttribute('open'), null);
     await page.evaluate(url => { window.previewFixture = { url }; }, sheet);
     await page.setViewportSize({width: 1912, height: 914});
     await mode('preview').click();

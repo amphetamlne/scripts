@@ -198,7 +198,7 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
         });
     }
 
-    function bind(footer, work, enabled) {
+    function bind(footer, work, enabled, { nested = false } = {}) {
         const metadata = footer.children[1];
         let panel = footer.querySelector('.laosiji-card-stills');
         if (!panel) {
@@ -209,7 +209,8 @@ function laosijiCardMedia({ model, readDetail, onWork, readCdn }) {
             const status = document.createElement('span');
             status.setAttribute('role', 'status');
             panel.append(summary, status, document.createElement('div'));
-            if (metadata.after) metadata.after(panel);
+            if (nested) metadata.append(panel);
+            else if (metadata.after) metadata.after(panel);
             else footer.replaceChildren(...[...footer.children].flatMap(node => node === metadata ? [node, panel] : [node]));
         }
         const [summary, status, grid] = panel.children;

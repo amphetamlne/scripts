@@ -575,6 +575,7 @@ const laosijiRecommendations = (() => {
         const clear = owner.createElement('button');
         clear.type = 'button';
         clear.className = 'button is-small';
+        clear.classList.add('laosiji-rating-clear');
         clear.textContent = '清除评分';
         function update() {
             saved = GM_getValue(key, null);
@@ -592,12 +593,16 @@ const laosijiRecommendations = (() => {
             try {
                 if (value) GM_setValue(key, value);
                 else GM_deleteValue(key);
+                delete status.dataset.error;
                 status.textContent = value ? '已保存' : '已清除';
                 update();
                 if (window.dispatchEvent && typeof CustomEvent === 'function') {
                     window.dispatchEvent(new CustomEvent('laosiji-preview-rating-change', {detail:code}));
                 }
-            } catch { status.textContent = '评分未保存，可重试'; }
+            } catch {
+                status.dataset.error = '';
+                status.textContent = '评分未保存，可重试';
+            }
         }
         function save(value) {
             commit({ code, stars: value, reason: compact ? GM_getValue(key, null)?.reason || '' : reason.value, updatedAt: Date.now() });

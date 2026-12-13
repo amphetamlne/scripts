@@ -581,12 +581,18 @@ test('驾驶舱有限候选、键盘、待看和偏好状态、关闭再开均�
     assert.equal(page.requests(), before);
     const firstTitle = get('title').textContent;
     assert.equal(get('card-meta').hidden, false);
-    assert.ok(get('card-meta').querySelector('.laosiji-list-tag'));
+    assert.ok(get('tags').querySelector('.laosiji-list-tag'));
+    assert.equal(get('card-meta').querySelector('.laosiji-list-tag'), null);
     assert.notEqual(get('reason').textContent.trim(), '');
     const key = pressed => cockpit.handlers.get('keydown')({
         key: pressed, target: get('next'), preventDefault() {},
     });
     assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
+    key('t');
+    assert.equal(get('tag-controls').open, true);
+    key('Escape');
+    assert.equal(get('tag-controls').open, false);
+    assert.equal(cockpit.hidden, false);
     key('ArrowRight');
     assert.equal(get('mode-card').getAttribute('aria-pressed'), 'true');
     assert.equal(get('progress').textContent, '2 / 2');

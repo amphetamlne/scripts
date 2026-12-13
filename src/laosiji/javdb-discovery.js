@@ -54,8 +54,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations [data-rec="status"]:not(:empty) {font-size:.8rem;margin:0 0 .5rem}
             #laosiji-recommendations .laosiji-rec-card {display:flex!important;flex-direction:column}
             #laosiji-recommendations .laosiji-rec-card > .javdb-card-link {height:auto!important;flex:1 0 auto}
-            #laosiji-recommendations .laosiji-rec-reason {display:block;padding:0 8px;color:inherit;opacity:.72;
-                font-size:12px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
             .laosiji-list-preferences .laosiji-card-actions {display:flex;flex:1 0 100%;align-items:center;flex-wrap:wrap;
                 justify-content:space-between;gap:4px 6px;min-width:0}
             .laosiji-card-actions .laosiji-start-slot {display:flex;align-items:center;flex:0 1 auto;min-width:0}
@@ -87,6 +85,31 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-list-preferences [hidden] {display:none!important}
             .laosiji-list-preferences details {max-width:100%;min-width:0;overflow-wrap:anywhere}
             .laosiji-list-preferences .laosiji-card-metadata {flex:1 0 100%}
+            /* Only list cards are compact. Cockpit and detail retain their existing controls. */
+            .laosiji-list-dense {gap:3px 4px;padding:3px 6px 4px;align-items:center}
+            .laosiji-list-dense .laosiji-list-tags {order:0;gap:3px;flex-wrap:nowrap}
+            .laosiji-list-dense .laosiji-list-tags:not(:has(> button)) {display:none}
+            .laosiji-list-dense:not(:has(> details[open])) .laosiji-list-tags > button:nth-child(n+4) {display:none}
+            .laosiji-list-dense:not(:has(> details[open])) .laosiji-list-tags > button {
+                min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+            }
+            .laosiji-list-dense:has(> details[open]) .laosiji-list-tags,
+            .laosiji-list-dense:has(.laosiji-tag-editor) .laosiji-list-tags {flex-wrap:wrap}
+            .laosiji-list-dense .laosiji-cover-rating {order:1;flex:1 1 auto;min-width:0}
+            .laosiji-list-dense .laosiji-cover-rating > div {gap:2px}
+            .laosiji-list-dense .laosiji-cover-rating button:not(.laosiji-rating-clear) {min-width:21px;padding:0 3px}
+            .laosiji-list-dense .laosiji-cover-rating > span:first-child,
+            .laosiji-list-dense .laosiji-cover-rating > span[role="status"]:not([data-error]) {
+                position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+            }
+            .laosiji-list-dense > .laosiji-card-metadata {order:1;flex:0 0 auto}
+            .laosiji-list-dense > .laosiji-card-metadata[open] {flex-basis:100%}
+            .laosiji-list-dense > .laosiji-card-metadata > summary {min-height:24px;line-height:24px;white-space:nowrap}
+            .laosiji-list-dense .laosiji-card-actions {order:2;gap:2px 4px}
+            .laosiji-list-dense .laosiji-feedback-actions {gap:2px}
+            .laosiji-list-dense .laosiji-card-actions .button {min-height:26px;padding:2px 4px}
+            .laosiji-list-dense .laosiji-card-evidence {margin:4px 0 0;padding-top:4px;border-top:1px solid #8885}
+            .laosiji-list-dense .laosiji-card-evidence ul {padding-inline-start:1.4em;margin:.2em 0}
             .laosiji-result-filtered, .javdb-card-grid > .item.laosiji-result-filtered:has(> .laosiji-list-preferences) {display:none!important}
             .laosiji-cockpit-start {display:inline-flex;align-items:center;justify-content:center;gap:4px;
                 background:transparent;color:inherit;border-color:#8887;max-width:100%;white-space:normal;height:auto}
@@ -548,27 +571,23 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
         if (work.reviews > 0) score.append(`${score.textContent ? ' · ' : ''}${work.reviews} 条评论`);
         if (score.textContent) link.append(score);
-        if (work.reason) {
-            const reason = document.createElement('small');
-            reason.className = 'laosiji-rec-reason';
-            reason.textContent = work.reason;
-            link.append(reason);
-        }
-        if (work.reasons?.length) {
-            const details = document.createElement('details');
-            const summary = document.createElement('summary');
-            summary.textContent = '为什么推荐';
+        const footer = cardMetadata.createFooter({ dense:true });
+        const reasons = [...new Set([work.reason, ...(work.reasons || [])].filter(Boolean))].slice(0, 6);
+        if (reasons.length) {
+            const section = document.createElement('section');
+            section.className = 'laosiji-card-evidence';
+            const heading = document.createElement('strong');
+            heading.textContent = '为什么推荐';
             const evidence = document.createElement('ul');
-            for (const explanation of work.reasons.slice(0, 5)) {
+            for (const explanation of reasons) {
                 const item = document.createElement('li');
                 item.textContent = explanation;
                 evidence.append(item);
             }
-            details.append(summary, evidence);
-            article.append(link, details);
-            details.style.cssText = 'padding:0 8px;font-size:12px';
-        } else article.append(link);
-        article.append(cardMetadata.createFooter());
+            section.append(heading, evidence);
+            footer.querySelector('.laosiji-card-metadata').append(section);
+        }
+        article.append(link, footer);
         article.dataset.code = work.code;
         if (view === 'recommended') {
             article.dataset.rank = String(position);
@@ -780,9 +799,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
-    function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false) {
-        cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing);
-        media.bind(footer, work, enabled);
+    function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget) {
+        cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing, tagTarget);
+        media.bind(footer, work, enabled, { nested:footer.classList.contains('laosiji-list-dense') });
         if (!spotlightMissing) syncRating(footer, work.code, enabled, {compact:true});
     }
 
@@ -894,7 +913,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 continue;
             }
             if (!footer) {
-                footer = cardMetadata.createFooter();
+                footer = cardMetadata.createFooter({ dense:true });
                 card.append(footer);
             }
             const combined = model.mergeWork(work, works.get(work.code) || {});
@@ -1329,7 +1348,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             undoFeedback,
             feedbackTicket: () => lastFeedback,
             openTools, shortcutGroups,
-            decorateCard(host, work) {
+            readCardTags: media.load,
+            decorateCard(host, work, tagTarget) {
                 let footer = host.querySelector('.laosiji-list-preferences');
                 if (!footer) {
                     footer = cardMetadata.createFooter();
@@ -1339,7 +1359,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const cached = GM_getValue(model.dataKey(epoch, 'work', work.code), null);
                 const combined = model.mergeWork(work, cached || {});
                 const preferences = model.tagPreferences(model.collectData(epoch).tag);
-                syncCardInfo(footer, combined, library(), preferences, enabled, true);
+                syncCardInfo(footer, combined, library(), preferences, enabled, true, tagTarget);
                 return combined;
             },
             getContext() {

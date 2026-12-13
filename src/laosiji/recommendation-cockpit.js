@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, onBoardLink, decorateCard, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, onBoardLink, decorateCard, readCardTags, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -76,6 +76,17 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         #laosiji-recommendation-cockpit .rec-cockpit-footer-bar .laosiji-cover-rating {display:flex;align-items:center;gap:4px;flex:0 1 auto}
         #laosiji-recommendation-cockpit .rec-cockpit-footer-bar .laosiji-cover-rating button {min-height:27px;padding:2px 5px}
         #laosiji-recommendation-cockpit .rec-cockpit-footer-bar [data-cockpit="rating"] {display:flex}
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-control summary {
+            cursor:pointer;padding:3px 6px;border:1px solid #424b5b;border-radius:4px;font-size:.82rem
+        }
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-control summary:focus-visible {outline:2px solid #a7e2d2}
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-panel {
+            position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);
+            z-index:4;width:min(440px,100%);max-height:min(40vh,260px);overflow:auto;overscroll-behavior:contain;
+            box-sizing:border-box;padding:9px;background:#202733;border:1px solid #677283;border-radius:6px
+        }
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-panel p {margin:0 0 4px;font-size:.82rem}
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-panel .laosiji-list-tag {min-height:27px;padding:2px 6px;font-size:.82rem}
         @media(max-width:800px){
             #laosiji-recommendation-cockpit .rec-cockpit-footer-bar {row-gap:3px;max-width:100%}
             #laosiji-recommendation-cockpit .rec-cockpit-footer-bar > :is(.rec-cockpit-feedback,.rec-cockpit-footer-nav) {display:contents}
@@ -134,7 +145,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <output data-cockpit="progress" aria-label="作品进度"></output>
                 <details class="rec-cockpit-keyhelp" data-cockpit="keys-help">
                     <summary>键盘</summary>
-                    <div>← → 换作品 · ↑ ↓ 看图<br>空格 加入或移出待看 · 回车 多推类似<br>1–5 评分 · X 不感兴趣 · Z 撤销<br>V 卡片／预览 · J 快捷跳转 · Esc 返回</div>
+                    <div>← → 换作品 · ↑ ↓ 看图<br>空格 加入或移出待看 · 回车 多推类似<br>1–5 评分 · X 不感兴趣 · Z 撤销<br>T 标签偏好 · V 卡片／预览 · J 快捷跳转 · Esc 返回</div>
                 </details>
                 <button data-cockpit="close" type="button">回列表</button>
             </div>
@@ -194,6 +205,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                     <button data-cockpit="end-return" type="button" hidden>返回原处</button>
                 </div>
                 <div data-cockpit="rating"></div>
+                <details class="rec-cockpit-tag-control" data-cockpit="tag-controls" hidden>
+                    <summary data-cockpit="tag-toggle" aria-keyshortcuts="T">标签偏好</summary>
+                    <div class="rec-cockpit-tag-panel">
+                        <p>选择标签，设置多推、少推或取消偏好。</p>
+                        <div data-cockpit="tags" class="laosiji-list-tags" aria-label="本片标签"></div>
+                        <button type="button" data-cockpit="read-tags" hidden>读取本片标签</button>
+                        <small data-cockpit="tag-status" role="status"></small>
+                    </div>
+                </details>
             </div>
             <div class="rec-cockpit-tools" data-cockpit="feedback-line" hidden>
                 <small data-cockpit="feedback-status" role="status" aria-live="polite"></small>
@@ -238,7 +258,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     let mediaReady = false;
     let mode = 'preview';
     let beforeTools = 'preview';
-    let retryAt = 0;
+    let retryAt = 0, softPause = false;
     root.dataset.info = 'auto';
     const narrow = window.matchMedia?.('(max-width:800px)');
     function updateInfoToggle() {
@@ -577,7 +597,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     function bufferedImage(code, url, focused, retry, source) {
         if (!preloadPreview) return Promise.resolve({});
         const existing = warmedImages.get(code);
-        if (existing?.source === url && existing.result && !(retry && !existing.result.url)
+        if (existing?.source === url && existing.result && !existing.result.blocked && !(retry && !existing.result.url)
             && !(source && !existing.provenance && existing.result.onDemandOnly)) return Promise.resolve(existing.result);
         if (existing?.source === url && existing.task && !focused) return existing.task;
         if (existing?.source !== url) discardBuffered(code);
@@ -595,7 +615,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             entry.result = {
                 url: result?.blob ? URL.createObjectURL(result.blob) : '',
                 blocked: result?.blocked,
-                retryAt: result?.retryAt,
+                retryAt: result?.retryAt, softPause: result?.softPause,
                 onDemandOnly: result?.onDemandOnly,
             };
             syncWarmCount();
@@ -636,6 +656,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (!currentPane()) return;
             if (cached?.blocked) {
                 retryAt = cached.retryAt || 0;
+                softPause = !!cached.softPause;
                 showCooldown();
                 get('retry').hidden = false;
                 return;
@@ -662,7 +683,35 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     function syncCardMeta(work) {
         const host = get('card-meta');
         host.hidden = !decorateCard || !work || mode === 'tools';
-        const current = !host.hidden ? decorateCard(host, work) || work : work;
+        const tagControls = get('tag-controls');
+        const tags = get('tags');
+        tagControls.hidden = !decorateCard || !work || !model.config().enabled;
+        if (tagControls.dataset.work !== work?.code || tagControls.hidden) {
+            const restore = tagControls.open && tagControls.contains(document.activeElement);
+            tagControls.open = false;
+            if (restore) (mode === 'preview' ? get('picture') : get('close')).focus({preventScroll:true});
+            tagControls.dataset.work = work?.code || '';
+            get('tag-status').textContent = '';
+            get('read-tags').disabled = false;
+            tagControls._request = null;
+        }
+        const current = decorateCard && work ? decorateCard(host, work, tags) || work : work;
+        const count = model.categoryNames(current?.tags || []).length;
+        get('tag-toggle').textContent = '标签偏好' + (count ? ` · ${count}` : '');
+        tags.hidden = !count;
+        get('read-tags').hidden = !readCardTags || !current?.url || !!current.tagsAuthoritative;
+        get('read-tags').onclick = async () => {
+            if (tagControls.hidden || !tagControls.open || get('read-tags').disabled) return;
+            const epoch = model.config().epoch;
+            const token = tagControls._request = {};
+            get('read-tags').disabled = true;
+            const status = get('tag-status');
+            status.textContent = '正在读取…';
+            const result = await readCardTags(current, epoch, tagControls);
+            if (tagControls._request !== token) return;
+            get('read-tags').disabled = result === '已读取本片资料' || result === '暂无类别与演员';
+            status.textContent = result === '已取消' ? '' : result.replace('暂无类别与演员', '没有找到本片标签');
+        };
         const fields = Array.isArray(current?.detailFacts) ? current.detailFacts : [];
         const facts = get('facts');
         facts.hidden = !fields.length || mode === 'tools';
@@ -786,6 +835,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('batch-status').textContent = '';
         get('batch-status').hidden = true;
         retryAt = 0;
+        softPause = false;
         for (const button of ['like', 'save', 'dismiss', 'detail', 'rating']) get(button).hidden = !work;
         get('previous').disabled = cursor <= 0;
         get('next').disabled = cursor < 0 || cursor + 1 >= history.length;
@@ -894,6 +944,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                         await loadCurrentSheet(work, url, alive, retry, result.source);
                     } else if (result?.blocked) {
                         retryAt = result.retryAt || 0;
+                        softPause = !!result.softPause;
                         showCooldown();
                         get('retry').hidden = false;
                     } else get('preview').textContent = '暂无三源预览，已显示封面';
@@ -921,9 +972,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function showCooldown() {
         const time = retryAt > Date.now() ? new Date(retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-        get('preview').textContent = time
-            ? `来源限制访问，已暂停查询 · ${time} 后可手动重试`
-            : '来源限制访问，已暂停查询 · 可手动重试';
+        get('preview').textContent = softPause
+            ? '来源暂时不稳定，预热已降速 · 可手动优先重试'
+            : time ? `来源限制访问 · ${time} 后可手动重试；也可先看站内剧照` : '来源查询可重试';
     }
 
     function refreshBatch(retained) {
@@ -1245,10 +1296,19 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && !root.hidden && get('retry').hidden) void fillWindow();
     });
+    function toggleTags(open, choose = false) {
+        const panel = get('tag-controls');
+        if (panel.hidden) return false;
+        panel.open = open;
+        const choice = choose && (get('tags').querySelector('button:not(:disabled)')
+            || (!get('read-tags').hidden && !get('read-tags').disabled && get('read-tags')));
+        (choice || (open ? get('tag-toggle') : mode === 'preview' ? get('picture') : get('tag-toggle'))).focus({preventScroll:true});
+        return true;
+    }
     root.addEventListener('keydown', event => {
         if (document.querySelector('#jav-dialog-open-root:not([data-inline])')) return;
         if (event.key === 'Tab') {
-            const controls = [...root.querySelectorAll('button:not(:disabled), a[href]')].filter(node =>
+            const controls = [...root.querySelectorAll('button:not(:disabled), a[href], summary, [tabindex="0"]')].filter(node =>
                 !node.closest('[hidden]') && node.getClientRects().length);
             const boundary = event.shiftKey ? controls[0] : controls.at(-1);
             if (boundary && document.activeElement === boundary) {
@@ -1272,7 +1332,17 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             else moveImage(event.key === 'ArrowUp' ? -1 : 1, Boolean(event.target.closest?.('.laosiji-card-stills')));
             return;
         }
-        if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            if (get('tag-controls').open && toggleTags(false)) return;
+            close();
+            return;
+        }
+        if (current && model.browseOptions().arrows && event.key.toLowerCase() === 't' && !event.repeat
+            && toggleTags(!get('tag-controls').open, true)) {
+            event.preventDefault();
+            return;
+        }
         if (!current || !model.browseOptions().arrows || mode === 'tools'
             || event.target.closest?.('button,a,summary,[role="button"]')) return;
         const key = event.key.toLowerCase();
@@ -1304,6 +1374,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             focusBefore = document.activeElement;
             if (!root.isConnected) document.body.append(root);
             root.hidden = false;
+            get('tag-controls').open = false;
             generation++;
             const nextContext = anchorSession
                 ? { identity: 'anchored', title: anchorSession.title, pageOnly: true }

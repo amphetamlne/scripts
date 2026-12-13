@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.34
+// @version      3.5.35
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -462,7 +462,8 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
     const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
     async function resolve(code, job) {
         const guard = makeBackground(job.live, job.priority);
-        const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0 });
+        const unavailable = () => ({ ...missing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0,
+            ...(guard.softPause?.() ? {softPause:true} : {}) });
         if (guard.stopped()) return unavailable();
         const slot = Math.max(nextStart, Date.now());
         nextStart = slot + 1200;
@@ -595,7 +596,7 @@ function laosijiPreviewBackground(request, {
     const corsFailures = new Set();
     const publicMediaHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
     const sourceNames = new Set(['javfree','javstore','projectjav']);
-    let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0;
+    let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0, softUntil = 0;
     let pace = Math.max(baseline, Math.min(14400, Number(loadPace()) || baseline));
     let recovering = Boolean(stoppedUntil), successes = 0;
     const blocked = () => now() < stoppedUntil;
@@ -611,22 +612,36 @@ function laosijiPreviewBackground(request, {
             && /\.(?:jpe?g|png|webp|avif)$/i.test(url.pathname));
     }
 
-    function stop(retry) {
-        const next = /^\d+$/.test(retry || '') ? now() + Number(retry) * 1000 : Date.parse(retry || '');
-        stoppedUntil = Math.max(now() + 300000, next || 0);
+    function slowDown() {
         pace = Math.min(14400, Math.max(3600, pace * 2));
-        recovering = true;
+        nextRequest = Math.max(nextRequest, now() + pace);
         successes = 0;
-        saveStop(stoppedUntil);
         savePace(pace);
+    }
+
+    function stop(retry, fallback) {
+        const next = /^\d+$/.test(retry || '') ? now() + Number(retry) * 1000 : Date.parse(retry || '');
+        stoppedUntil = Number.isFinite(next) && next > now() ? next : now() + fallback;
+        recovering = true;
+        slowDown();
+        saveStop(stoppedUntil);
         throw new Error('Preview warmup stopped');
     }
 
     return (live, priority = () => 1) => {
-        const stopped = () => blocked() || !live() || recovering && !priority();
+        let transientFailure = false;
+        const softPause = () => transientFailure || !priority() && now() < softUntil;
+        const stopped = () => blocked() || softPause() || !live() || recovering && !priority();
+        function pauseAfterFailure() {
+            transientFailure = true; // Stop this lookup instead of cycling through the other sources.
+            slowDown();
+            softUntil = now() + Math.max(20000, pace * 3);
+            throw new Error('Preview temporarily unavailable');
+        }
         return {
             stopped,
-            blocked,
+            blocked: () => blocked() || softPause(),
+            softPause: () => !blocked() && softPause(),
             retryAt: () => blocked() ? stoppedUntil : 0,
             acceptsImage: (input, source) => {
                 try { const url = new URL(input); return allowed(url) || corsEligible(url, source); }
@@ -660,15 +675,20 @@ function laosijiPreviewBackground(request, {
                     } else {
                         pending = request(url.href, { anonymous:true, redirect:'error', timeout:6000, ...binary });
                         if (oversized) pending?.abort?.();
-                        response = await pending;
+                        try { response = await pending; }
+                        catch (error) {
+                            if (oversized || !live()) throw error;
+                            pauseAfterFailure();
+                        }
                     }
                     if (oversized) throw new Error('Preview image too large');
                     const headers = String(response?.responseHeaders || '');
                     const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
-                    if (!response || !response.status || (response.status >= 300 && response.status < 400)
-                        || [401, 403, 429, 503].includes(response.status) || retry
-                        || response.finalUrl && new URL(response.finalUrl).origin !== url.origin
-                        || !image && /<input[^>]*type=["']?password\b/i.test(response.responseText || '')) stop(retry);
+                    if (retry || response?.status === 429) stop(retry, 60000);
+                    if ((response?.status >= 300 && response.status < 400) || [401, 403].includes(response?.status)
+                        || response?.finalUrl && new URL(response.finalUrl).origin !== url.origin
+                        || !image && /<input[^>]*type=["']?password\b/i.test(response?.responseText || '')) stop('', 300000);
+                    if (!response?.status || response.status >= 500) pauseAfterFailure();
                     if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
                     let result = response;
                     if (image && browser) {
@@ -711,7 +731,7 @@ function laosijiPreviewViewport({ warm, enabled, viewport = IntersectionObserver
             if (!eligible(code) || done.has(code) || processing.has(code) || !live(code)) continue;
             processing.add(code);
             Promise.resolve().then(() => warm(code, () => live(code))).then(result => {
-                if (result?.blocked) halted = true;
+                if (result?.blocked && !result.softPause) halted = true;
                 if (result?.url || live(code)) done.add(code);
             }, () => { done.add(code); }).finally(() => { processing.delete(code); pump(); });
         }
