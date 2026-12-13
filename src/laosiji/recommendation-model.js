@@ -6,7 +6,7 @@ const laosijiRecommendations = (() => {
     const javdb = /^(?:www\.)?javdb\d*\.com$/i.test(location.hostname);
     const config = () => GM_getValue(settingsKey, { enabled: false, epoch: 'initial' });
     const browseDefaults = {
-        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, coverHoverWarm: true, coverClickWarm: true, previewWindow: 8, autoCategories: true, libraryTaste: true, continuous: true,
+        nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, adaptivePreheat: true, coverHoverWarm: true, coverClickWarm: true, previewWindow: 8, autoCategories: true, libraryTaste: true, continuous: true,
     };
     function browseOptions() {
         const stored = config().browse || {};
@@ -20,9 +20,9 @@ const laosijiRecommendations = (() => {
         return options;
     }
     const previewProfiles = Object.freeze({
-        balanced:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:true,coverClickWarm:true,preheat:true,previewWindow:8}),
+        balanced:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:true,coverClickWarm:true,preheat:true,adaptivePreheat:true,previewWindow:8}),
         saveData:Object.freeze({initialView:'card',autoCategories:false,coverHoverWarm:false,coverClickWarm:false,preheat:false}),
-        cockpit:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:false,coverClickWarm:false,preheat:true,previewWindow:8}),
+        cockpit:Object.freeze({initialView:'preview',autoCategories:true,coverHoverWarm:false,coverClickWarm:false,preheat:true,adaptivePreheat:true,previewWindow:8}),
     });
     function previewProfile(options = browseOptions()) {
         return Object.keys(previewProfiles).find(name =>

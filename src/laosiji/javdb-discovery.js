@@ -1676,6 +1676,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             ['coverClickWarm', '列表：点击封面时预热'],
             ['autoCategories', '驾驶舱：停留时自动读取缺失类别'],
             ['preheat', '驾驶舱：预热后续大图'],
+            ['adaptivePreheat', '驾驶舱：快翻少预热，停留后补满'],
             ['previewWindow', '驾驶舱：预热窗口（含当前）'],
         ]],
         ['推荐与资源库', [
@@ -1685,14 +1686,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     ];
     const schemeLabels = {balanced:'均衡浏览',saveData:'省流浏览',cockpit:'驾驶舱优先'};
     const schemeDetails = {
-        balanced:'默认看预览；封面交互可预热，驾驶舱预热窗口 8 张，并自动读取缺失类别。',
+        balanced:'默认看预览；封面交互可预热，驾驶舱动态预热最多 8 张，并自动读取缺失类别。',
         saveData:'默认看卡片；关闭列表和后续大图预热、关闭自动读取类别。仍可手动打开预览和读取类别。',
-        cockpit:'默认看预览；不预热列表，驾驶舱预热窗口 8 张，并自动读取缺失类别。',
+        cockpit:'默认看预览；不预热列表，驾驶舱动态预热最多 8 张，并自动读取缺失类别。',
     };
     const schemeKeys = Object.keys(model.previewProfiles.balanced);
     function applyBrowseEffects(keys) {
         if (keys.some(name => ['coverHoverWarm','coverClickWarm'].includes(name))) coverIntents?.suspend();
-        if (keys.some(name => ['preheat','previewWindow','autoCategories'].includes(name))) cockpit?.syncPreviewOptions();
+        if (keys.some(name => ['preheat','adaptivePreheat','previewWindow','autoCategories'].includes(name))) cockpit?.syncPreviewOptions();
         if (keys.includes('libraryTaste')) { stable = false; excludedBatch.clear(); }
         if (keys.includes('autoBoards')) autoBoardEntry = discovery?.identity;
         render();
@@ -1746,7 +1747,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 else input.checked = options[name];
                 if (name === 'autoBoards') input.disabled = !options.nativeEntry;
                 if (name === 'wheelTurn') input.disabled = !options.wheel;
-                if (name === 'previewWindow') input.disabled = !options.preheat;
+                if (name === 'previewWindow' || name === 'adaptivePreheat') input.disabled = !options.preheat;
             }
             enable.textContent = model.config().enabled ? '暂停推荐与反馈' : '启用推荐与反馈';
             const active = model.previewProfile(options);

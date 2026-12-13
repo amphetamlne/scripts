@@ -175,7 +175,7 @@ function rankingPage(codes = ['FC2-PPV-12345', 'OTHER-42'], options = {}) {
         },
         IntersectionObserver: class { observe() {} disconnect() {} },
         MutationObserver: class { constructor(callback) { observe = callback; } observe() {} },
-        setInterval() {}, clearTimeout() {}, setTimeout(callback) { refresh = callback; },
+        setInterval() {}, clearTimeout(id) { options.onClearTimeout?.(id); }, setTimeout(callback,delay) { refresh = callback; return options.onTimeout?.(callback,delay); },
         GM_addValueChangeListener() {},
         GM_getValue(key, fallback) { return values.get(key) ?? fallback; },
         GM_listValues: () => [...values.keys()],
@@ -899,9 +899,11 @@ test('长按方向键不会连跳；新的一次按键仍能翻一部', () => {
 });
 
 test('驾驶舱滚动缓存当前加后七部大图，前进只补一部；返回走缓存', async () => {
-    const lookups=[], bytes=[];
+    const lookups=[], bytes=[], images=[];
     const codes = Array.from({length:12}, (_,i) => 'ITEM-'+String(i+1).padStart(2,'0'));
     const page = rankingPage(codes, {noPreview:true,
+        seed:[['laosijiRecommendations.settings.v1',{enabled:true,epoch:'test',browse:{adaptivePreheat:false}}]],
+        onCreate(tag,img) { if (tag === 'img') images.push(img); },
         warmPreview:async code=>{lookups.push(code);return {url:'https://example.invalid/' + code};},
         preloadPreview:async (url,live)=>{ if (!live()) return {};
             bytes.push(url.slice(url.lastIndexOf('/')+1));
@@ -911,10 +913,14 @@ test('驾驶舱滚动缓存当前加后七部大图，前进只补一部；返�
     page.list.children[0].querySelector('.laosiji-cockpit-start').click();
     const get = name => page.body.children.at(-1).controls.get(name);
     await new Promise(resolve => setImmediate(resolve));
+    images.find(img=>String(img.src).startsWith('blob:')).onload();
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(lookups,codes.slice(0,8));
     assert.deepEqual(bytes,codes.slice(0,8));
     assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
     get('next').click();
+    await new Promise(resolve => setImmediate(resolve));
+    images.at(-1).onload();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(bytes,codes.slice(0,9));
     assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
@@ -1141,4 +1147,42 @@ test('预览方案一次写入且保留窗口、键位、资源排序和未知�
     assert.equal(state.browse.previewWindow,4);
     assert.equal(state.browse.futureOption,'keep');
     assert.equal(page.requests(),0);
+});
+
+
+test('动态预热等当前图就绪；急翻保留近处，停稳再补至窗口上限', async () => {
+    let now=1000, serial=0;
+    const timers=new Map(), images=[], lookups=[], bytes=[];
+    const codes=Array.from({length:12},(_,i)=>'FLOW-'+String(i+1).padStart(2,'0'));
+    const page=rankingPage(codes,{noPreview:true,
+        performance:{now:()=>now},
+        onCreate(tag,img){if(tag==='img')images.push(img);},
+        onTimeout(callback,delay){timers.set(++serial,{callback,delay});return serial;},
+        onClearTimeout(id){timers.delete(id);},
+        warmPreview:async code=>{lookups.push(code);return {url:'https://fixture.invalid/'+code};},
+        preloadPreview:async (url,live)=>{if(!live())return {};bytes.push(url.split('/').at(-1));
+            return {blob:new Blob(['fixture'],{type:'image/png'})};},
+    });
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    page.control('native-cockpit').click();
+    const get=name=>page.body.children.at(-1).controls.get(name);
+    await flush();
+    assert.deepEqual(lookups,[codes[0]]);
+    assert.deepEqual(bytes,[codes[0]]);
+    images.at(-1).onload();
+    await flush();
+    assert.deepEqual(bytes,codes.slice(0,8));
+    now+=100;
+    get('next').click();
+    await flush();
+    images.at(-1).onload();
+    await flush();
+    assert.match(get('warm-count').textContent,/优先准备近处/);
+    assert.deepEqual(bytes,codes.slice(0,8));
+    now+=650;
+    for(const {callback,delay} of [...timers.values()]) if(delay===650)callback();
+    await flush();
+    assert.doesNotMatch(get('warm-count').textContent,/优先准备近处/);
+    assert.deepEqual(bytes,codes.slice(0,9));
+    get('close').click();
 });

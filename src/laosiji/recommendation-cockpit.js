@@ -255,6 +255,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const warmedImages = new Map(), windowDone = new Set(), paintedImages = new Map(), paintedSources = new Map();
     const windowLimit = () => model.browseOptions().previewWindow, retainBehind = 4;
     let fillingWindow = false, refillWindow = false;
+    let motionUntil = 0, motionTimer;
     const pending = new Map();
     const imageCache = new Map();
     const progressByWork = new Map();
@@ -549,6 +550,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             imageCache.set(url, image);
             if (imageCache.size > 12) imageCache.delete(imageCache.keys().next().value);
             if (sheet) syncWarmCount();
+            if (!fallback && get('retry').hidden) void fillWindow();
         }
         if (!defer) paint();
         else {
@@ -647,8 +649,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const existing = warmResults.get(code);
         if (existing?.result?.url) return existing.task;
         if (existing && !foreground && !existing.foreground) return existing.task;
-        const stillAhead = () => !root.hidden && !document.hidden && model.config().enabled && model.browseOptions().preheat
-            && history.slice(cursor, cursor + (preloadPreview ? windowLimit() : 6)).some(work => work.code === code);
+        const stillAhead = () => preloadPreview ? preheatIncludes(code) : !root.hidden && !document.hidden && model.config().enabled
+            && model.browseOptions().preheat && history.slice(cursor,cursor + 6).some(work => work.code === code);
         const record = { result: null, foreground: !!foreground };
         const live = foreground
             ? () => foreground() && !document.hidden && model.config().enabled
@@ -674,6 +676,14 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         return !root.hidden && !document.hidden && mode !== 'tools' && model.config().enabled
             && visibleWindow().some(work => work.code === code);
     }
+    function warmingWindow() {
+        return model.browseOptions().adaptivePreheat && performance.now() < motionUntil
+            ? visibleWindow().slice(0, 3) : visibleWindow();
+    }
+    function preheatIncludes(code) {
+        return windowIncludes(code) && model.browseOptions().preheat
+            && (mode !== 'preview' || mediaReady) && warmingWindow().some(work => work.code === code);
+    }
     function syncWarmCount() {
         const node = get('warm-count');
         const desired = visibleWindow();
@@ -687,7 +697,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             }).length;
             node.textContent = `大图已缓存 ${ready} / ${desired.length}`
                 + (addresses > ready ? ` · 地址已找到 ${addresses}` : '')
-                + (limited ? ` · ${limited} 张仅支持按需查看` : '');
+                + (limited ? ` · ${limited} 张仅支持按需查看` : '')
+                + (warmingWindow().length < desired.length ? ' · 优先准备近处' : '');
         }
     }
     function discardBuffered(code) {
@@ -736,7 +747,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             syncWarmCount();
             return Promise.resolve(entry.result);
         }
-        const live = () => windowIncludes(code) && (focused ? focused() : model.browseOptions().preheat);
+        const live = () => focused ? windowIncludes(code) && focused() : preheatIncludes(code);
         const task = Promise.resolve(preloadPreview(url, live, Boolean(focused), source)).then(result => {
             if (warmedImages.get(code) !== entry) {
                 return warmedImages.get(code)?.task || {};
@@ -765,19 +776,22 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
 
     async function fillWindow() {
-        if (!preloadPreview || !warmPreview || !model.browseOptions().preheat || root.hidden || document.hidden || mode === 'tools') return;
+        if (!preloadPreview || !warmPreview || !model.browseOptions().preheat || root.hidden || document.hidden
+            || mode === 'tools' || mode === 'preview' && (!mediaReady || presentation?.sourcePaused || !get('retry').hidden)) return;
         if (fillingWindow) { refillWindow = true; return; }
         fillingWindow = true;
         try {
             for (;;) {
-                const work = visibleWindow().find(item => item.code !== current?.code && !windowDone.has(item.code));
-                if (!work || !windowIncludes(work.code)) break;
+                const work = warmingWindow().find(item => item.code !== current?.code && !windowDone.has(item.code));
+                if (!work || !preheatIncludes(work.code)) break;
                 windowDone.add(work.code);
                 const result = await primePreview(work.code);
                 if (result?.blocked) { windowDone.delete(work.code); break; }
-                if (!windowIncludes(work.code) || !result?.url) continue;
+                if (!preheatIncludes(work.code)) { windowDone.delete(work.code); continue; }
+                if (!result?.url) continue;
                 const image = await bufferedImage(work.code, result.url, null, false, result.source);
                 if (image?.blocked) { windowDone.delete(work.code); break; }
+                if (!preheatIncludes(work.code) && !image?.url && !image?.onDemandOnly) windowDone.delete(work.code);
             }
         } finally {
             fillingWindow = false;
@@ -987,6 +1001,15 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function show(work, { retry = false, enterAt = 'start' } = {}) {
         const occurrence = presentation = {};
+        clearTimeout(motionTimer);
+        if (!current) motionUntil = 0;
+        else if (work?.code !== current.code && performance.now() - shownAt < 650) motionUntil = performance.now() + 650;
+        if (motionUntil > performance.now()) motionTimer = setTimeout(() => {
+            if (root.hidden || occurrence !== presentation) return;
+            motionUntil = 0;
+            syncWarmCount();
+            void fillWindow();
+        }, Math.ceil(motionUntil - performance.now()));
         clearTimeout(categoryTimer);
         cleanCardReads?.();
         // Page previews become stale while this surface owns the screen.
@@ -1341,6 +1364,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         current = null;
         generation++;
         root.hidden = true;
+        clearTimeout(motionTimer);
+        motionUntil = 0;
         clearTimeout(categoryTimer);
         cleanCardReads?.();
         if (mode === 'tools') mode = 'preview';
