@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.53
+// @version      3.5.54
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -141,6 +141,9 @@ function laosijiPlaybackPathCode(url) {
 function laosijiWebTheater(site) {
     if (!site || window.top !== window) return;
     const enabledKey = `laosijiWebTheater.enabled.${site}`;
+    // Javrate's embedded controls can disappear in script-managed theater.
+    // Keep its site layout by default; a user's explicit choice still wins.
+    const defaultEnabled = site !== 'javrate';
     const sites = {
         missav: { path: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?[^/]+\/?$/i, roots: '#player, #video-player, .plyr, .video-wrapper, .video-container' },
         '123av': { path: /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?v\/[^/]+\/?$/i, roots: '.watch__main .player, .watch__main .player__frame' },
@@ -399,7 +402,7 @@ function laosijiWebTheater(site) {
             const route = location.pathname;
             if (page !== route) {
                 page = route;
-                desired = GM_getValue(enabledKey, true);
+                desired = GM_getValue(enabledKey, defaultEnabled);
                 showLines(false);
             }
             if (!isVideoPage()) { updateView(undefined, false); return; }
@@ -431,7 +434,7 @@ function laosijiWebTheater(site) {
             updateView(activePlayer, false);
         });
         GM_registerMenuCommand(`自动网页全屏（${site}）`, () => {
-            const enabled = !GM_getValue(enabledKey, true);
+            const enabled = !GM_getValue(enabledKey, defaultEnabled);
             GM_setValue(enabledKey, enabled);
             desired = enabled;
             refresh();
