@@ -1057,6 +1057,34 @@ async function run(browser) {
     assert.equal(requests.length,beforeLongQueue);
     assert.equal(await page.url(),longQueuePage);
     await page.keyboard.press('Escape');
+    // The legacy framing URL returns a same-origin blank document and fires load.
+    // The ordinary detail URL can still work; the script must not fake readiness or retry silently.
+    const blankList = origin + '/search?q=popup-blank';
+    const blankDetail = origin + '/v/item6?hideNav=1';
+    const normalDetail = origin + '/v/item6';
+    documents.set(blankList, list.replace(card(1), card(6)));
+    documents.set(blankDetail, '<main></main>');
+    documents.set(normalDetail, detail.replaceAll('TEST-01','TEST-06'));
+    await visit(blankList);
+    const blankCard = page.locator('.movie-list > .item[data-code="TEST-06"]');
+    await blankCard.locator('.jav-card-cover').click();
+    const fallback = page.locator('.jav-dialog-work-state');
+    await fallback.getByText('TEST-06',{exact:true}).waitFor();
+    const retry = fallback.getByRole('button',{name:'重试详情'});
+    await retry.waitFor({timeout:8500});
+    await fallback.getByText('弹窗没能显示详情，可以重试或在新标签打开。').waitFor();
+    assert.equal(requests.filter(url=>url===blankDetail).length,1);
+    assert.equal(requests.filter(url=>url===normalDetail).length,0);
+    const fallbackSave = fallback.getByRole('button',{name:'加入待看'});
+    await fallbackSave.click();
+    await fallback.getByRole('button',{name:'已加入待看'}).waitFor();
+    await retry.click();
+    await frame.locator('.movie-panel-info').waitFor();
+    await fallback.waitFor({state:'hidden'});
+    assert.equal(requests.filter(url=>url===normalDetail).length,1);
+    await page.keyboard.press('Escape');
+    await page.locator('.jav-dialog-open-frame').waitFor({state:'detached'});
+    assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
 
