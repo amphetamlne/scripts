@@ -124,6 +124,7 @@ async function run(browser) {
     const third = origin + '/v/item3';
     const sheet = origin + '/sheet.svg';
     const photos = [origin + '/one.png', origin + '/two.png'];
+    const thirdStill = origin + '/third-still.png';
     const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
     const documents = new Map([
         [third, detail.replaceAll('TEST-01', 'TEST-03').replace('</section>', row + '</section>') +
@@ -151,7 +152,8 @@ async function run(browser) {
         if (continuationDelays.has(url)) await continuationDelays.get(url);
         if (url === sheet) return route.fulfill({contentType: 'image/svg+xml',
             body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
-        if (photos.includes(url)) return route.fulfill({ contentType: 'image/png', body: pixel });
+        if (photos.includes(url) || url === thirdStill || /^https:\/\/fixture\.invalid\/buffer\/TEST-0[123]\.png$/.test(url))
+            return route.fulfill({ contentType: 'image/png', body: pixel });
         if (!documents.has(url)) return route.abort();
         return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + documents.get(url) });
     });
@@ -165,16 +167,41 @@ async function run(browser) {
         else if (bufferEnabled) await page.evaluate(mode => {
             window.fixtureBufferedBytes = [];
             window.fixturePreviewLookups = [];
+            const exactNext = ['next-demand','next-decode'].includes(mode);
+            const blobs = new WeakMap(), urls = new Map();
+            window.fixtureDecoded = [];
+            let nextCode;
+            if (exactNext) {
+                const create = URL.createObjectURL.bind(URL);
+                URL.createObjectURL = blob => {
+                    const url = create(blob);
+                    if (blobs.has(blob)) urls.set(url,blobs.get(blob));
+                    return url;
+                };
+                const decode = HTMLImageElement.prototype.decode;
+                HTMLImageElement.prototype.decode = async function () {
+                    const code = urls.get(this.src);
+                    if (mode === 'next-decode' && code && code === nextCode) {
+                        await new Promise(resolve=>{window.fixtureReleaseNextDecode=resolve;});
+                    }
+                    await decode.call(this);
+                    if (code) window.fixtureDecoded.push(code);
+                };
+            }
             deps.preloadPreview = async (url, live, focused) => {
                 if (!live() || mode === 'native-fallback' || mode === 'native-no-address') return {};
                 window.fixtureBufferedBytes.push(url);
+                const code = new URL(url).pathname.split('/').at(-1).replace(/\.png$/, '');
+                if (mode === 'next-demand' && code === nextCode) return {onDemandOnly:true};
                 if (focused && ['delay-preview','demand-preview'].includes(mode) && window.fixtureBufferedBytes.length === 1) {
                     await new Promise(resolve=>{ window.fixtureReleaseImage=resolve; });
                     if (!live()) return {};
                     if (mode === 'demand-preview') return {onDemandOnly:true};
                 }
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
-                return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'}), pacingMs:120};
+                const blob = new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'});
+                blobs.set(blob,code);
+                return {blob,pacingMs:120};
             };
             if (mode === 'demand-preview') deps.displayPreview = async (display,live) => {
                 if (live()) await display(new AbortController().signal);
@@ -182,6 +209,9 @@ async function run(browser) {
             };
             deps.warmPreview = async (code,_live,focused) => {
                 window.fixturePreviewLookups.push({code,focused});
+                if (exactNext && !focused && !nextCode) {
+                    window.fixtureNeighborCode = nextCode = code;
+                }
                 if (mode === 'demand-preview' && focused && window.fixturePreviewLookups.length === 1) {
                     return {url:location.origin+'/sheet.svg',source:'javfree'};
                 }
@@ -1284,7 +1314,7 @@ async function run(browser) {
     await cockpit.locator('[data-cockpit="retry"]').waitFor({timeout:7000});
     // A normal miss still exposes Retry, but must not stop the next two works from warming and decoding.
     await warmCount.filter({hasText:'大图已缓存 2 / 3'}).waitFor();
-    await warmCount.filter({hasText:'邻近大图已解码'}).waitFor();
+    await warmCount.filter({hasText:/下一部.*大图已解码/}).waitFor();
     assert.equal(await page.evaluate(()=>fixtureBufferedBytes.length),2);
     await cockpit.locator('[data-cockpit="next"]').click();
     const nextPrepared = await cockpit.locator('[data-cockpit="picture"]').evaluate(el=>[
@@ -1315,7 +1345,7 @@ async function run(browser) {
         }));
         assert.deepEqual(initial, {reads:[true,false],downloads:1});
         await page.evaluate(()=>fixtureReleaseImage());
-        await warmCount.filter({hasText:'邻近大图已解码'}).waitFor();
+        await warmCount.filter({hasText:/下一部.*大图已解码/}).waitFor();
         const nextCode = await page.evaluate(()=>fixturePreviewLookups[1].code);
         const matches = () => page.evaluate(code=>fixtureBufferedBytes.filter(url=>url.endsWith('/'+code+'.png')).length,nextCode);
         assert.equal(await matches(),1);
@@ -1328,6 +1358,85 @@ async function run(browser) {
         assert.equal(beforeSwitch-requestsBeforeOpening,mode==='demand-preview'?1:0);
         await cockpit.locator('[data-cockpit="close"]').click();
     }
+    for (const entryKind of ['recommended','card']) {
+        for (const mode of ['next-demand','next-decode']) {
+            await page.goto(previewEntry);
+            await hydrate([['laosijiRecommendations.settings.v1',{enabled:true,epoch:'preview-exact-next',
+                browse:{preheat:true,autoCategories:false,continuous:false}}]], mode);
+            const entry = entryKind === 'recommended' ? page.locator('[data-rec="cockpit"]')
+                : page.locator('.movie-list .item[data-code="TEST-01"] .laosiji-cockpit-start');
+            await entry.click();
+            await page.waitForFunction(()=>!!window.fixtureNeighborCode);
+            const nextCode = await page.evaluate(()=>fixtureNeighborCode);
+            const readState = suffix => warmCount.filter({hasText:'下一部（'+nextCode+'）'+suffix});
+            const nextImg = origin+'/buffer/'+nextCode+'.png';
+            if (mode === 'next-demand') {
+                await page.waitForFunction(()=>fixtureDecoded.some(code=>code!==fixtureNeighborCode));
+                await readState('大图仅按需查看').waitFor();
+                assert.equal(await readState('大图已解码').count(),0);
+                assert.equal((await cockpit.locator('img.rec-cockpit-sheet').getAttribute('src')) === nextImg, false);
+            } else {
+                await page.waitForFunction(()=>typeof fixtureReleaseNextDecode==='function');
+                await warmCount.filter({hasText:'大图已缓存 3 / 3'}).waitFor();
+                await readState('大图未就绪').waitFor();
+                assert.equal(await readState('大图已解码').count(),0);
+                await page.evaluate(()=>fixtureReleaseNextDecode());
+                await readState('大图已解码').waitFor();
+            }
+            const before = requests.length;
+            const bytes = await page.evaluate(url=>fixtureBufferedBytes.filter(item=>item===url).length,nextImg);
+            await page.keyboard.press('ArrowRight');
+            assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(),new RegExp('^'+nextCode));
+            await cockpit.locator('img.rec-cockpit-sheet').waitFor();
+            if (mode === 'next-decode') {
+                assert.equal(await cockpit.locator('img.rec-cockpit-sheet').evaluate(img=>img.complete && img.naturalWidth>0),true);
+                assert.equal(requests.length,before);
+                assert.equal(await page.evaluate(url=>fixtureBufferedBytes.filter(item=>item===url).length,nextImg),bytes);
+            } else assert.deepEqual(requests.slice(before),[nextImg]);
+            await page.keyboard.press('Escape');
+        }
+    }
+
+    // Exercise frames 2 and 3 of one work separately from work-to-work navigation.
+    const galleryPage = origin+'/search?q=third-still';
+    documents.set(galleryPage,chartCards(3));
+    const oldGallery = documents.get(third);
+    documents.set(third,oldGallery.replace('<img src="/thumb-c.png">','<a href="/third-still.png"><img data-src="/thumb-c.png"></a>'));
+    await page.goto(galleryPage);
+    await hydrate([['laosijiRecommendations.settings.v1',{enabled:true,epoch:'gallery-stills',
+        browse:{preheat:false,autoCategories:false,continuous:false}}]],'native-fallback');
+    await page.locator('.movie-list .item[data-code="TEST-03"] .laosiji-cockpit-start').click();
+    await picture.locator('img[src="'+photos[0]+'"]').waitFor();
+    for (const [prior,url] of [[photos[0],photos[1]],[photos[1],thirdStill]]) {
+        let release;
+        const offset = requests.length;
+        continuationDelays.set(url,new Promise(resolve=>{release=resolve;}));
+        const started = new Promise(resolve=>onRequestArrival.set(url,resolve));
+        await page.keyboard.press('ArrowDown');
+        await started;
+        assert.equal(await picture.getAttribute('aria-busy'),'true');
+        assert.equal(await picture.locator('img').getAttribute('src'),prior);
+        release();
+        const frame = picture.locator('img[src="'+url+'"]');
+        await frame.waitFor();
+        assert.equal(await frame.evaluate(async img => {
+            await img.decode();
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            return img.complete && img.naturalWidth>0 && img.getBoundingClientRect().width>0;
+        }),true);
+        assert.equal(await picture.getAttribute('aria-busy'),'false');
+        assert.deepEqual(requests.slice(offset),[url]);
+        continuationDelays.delete(url);
+        onRequestArrival.delete(url);
+    }
+    const galleryOffset = requests.length;
+    await page.keyboard.press('ArrowUp');
+    await picture.locator('img[src="'+photos[1]+'"]').waitFor();
+    await page.keyboard.press('ArrowDown');
+    await picture.locator('img[src="'+thirdStill+'"]').waitFor();
+    assert.deepEqual(requests.slice(galleryOffset),[]);
+    await page.keyboard.press('Escape');
+    documents.set(third,oldGallery);
     // Open the same workbench entry on a male actor detail route, with no movie grid.
     const actorIndex = origin+'/actors/m4';
     documents.set(actorIndex, '<main><h1 class="actor-section-name">Cedar</h1><span class="symbol male"></span>'

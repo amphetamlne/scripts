@@ -681,7 +681,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             imageCache.delete(url);
             imageCache.set(url, image);
             if (imageCache.size > 12) imageCache.delete(imageCache.keys().next().value);
-            if (sheet) syncWarmCount();
+            syncWarmCount();
             if (!fallback) void fillWindow();
         }
         if (!defer) paint();
@@ -855,6 +855,23 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         return windowIncludes(code) && model.browseOptions().preheat
             && previewWarmReady() && warmingWindow().some(work => work.code === code);
     }
+    function navigationTarget(direction, eligible) {
+        if (cursor < 0) return undefined;
+        for (let i = cursor + direction; i >= 0 && i < history.length; i += direction) {
+            if (!eligible || eligible.has(history[i].code)) return history[i];
+        }
+    }
+
+    function pendingCodes() {
+        return anchorSession?.pending && filterPending
+            ? new Set(filterPending(history).map(work => work.code)) : undefined;
+    }
+
+    function decodedSheet(code) {
+        const url = warmedImages.get(code)?.result?.url;
+        return imageCache.has(url) || imageCache.has(paintedImages.get(code));
+    }
+
     function syncWarmCount() {
         const node = get('warm-count');
         const desired = visibleWindow();
@@ -866,11 +883,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 const entry = warmedImages.get(work.code);
                 return entry?.result?.onDemandOnly && !imageCache.has(paintedImages.get(work.code));
             }).length;
-            node.textContent = `大图已缓存 ${ready} / ${desired.length}`
+            const next = navigationTarget(1, pendingCodes());
+            const state = !next ? '' : decodedSheet(next.code) ? '大图已解码'
+                : warmedImages.get(next.code)?.result?.onDemandOnly ? '大图仅按需查看' : '大图未就绪';
+            node.textContent = (next ? `下一部（${next.code}）${state} · ` : '') + `大图已缓存 ${ready} / ${desired.length}`
                 + (addresses > ready ? ` · 地址已找到 ${addresses}` : '')
                 + (limited ? ` · ${limited} 张仅支持按需查看` : '')
-                + (desired.slice(1,3).some(work => imageCache.has(warmedImages.get(work.code)?.result?.url))
-                    ? ' · 邻近大图已解码' : '')
                 + (warmingWindow().length < desired.length ? ' · 优先准备近处' : '');
         }
     }
@@ -1462,6 +1480,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 : feedHint || (canContinue ? '可继续加载推荐' : '当前来源已没有更多符合偏好的作品');
         }
         get('progress').textContent = history.length ? (cursor + 1) + ' / ' + history.length : '0 / 0';
+        syncWarmCount();
     }
 
     function refreshBatch(retained) {
@@ -1556,11 +1575,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         refillRecommendations();
     }
     function navigatePending(direction, enterAt = 'start') {
-        const eligible = new Set(filterPending(history).map(work => work.code));
-        let target;
-        for (let i = cursor + direction; i >= 0 && i < history.length; i += direction) {
-            if (eligible.has(history[i].code)) { target = history[i]; break; }
-        }
+        const eligible = pendingCodes();
+        const target = navigationTarget(direction, eligible);
         // Keep the visible work until deliberate navigation, without restoring its eligibility.
         history.splice(0, history.length, ...history.filter(work => eligible.has(work.code) || (!target && work === current && eligible.size)));
         if (!target && history.length) {
@@ -1574,9 +1590,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function next() {
         if (anchorSession?.pending && filterPending) { navigatePending(1); return; }
-        if (cursor + 1 < history.length) {
+        const target = navigationTarget(1);
+        if (target) {
             wantNext = null;
-            show(history[++cursor]);
+            cursor++;
+            show(target);
         } else if (continuous() && !get('next').disabled) refillRecommendations(true);
     }
 
@@ -2110,6 +2128,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 updateButtons(current);
                 syncCardMeta(current);
                 get('rating').querySelector('.laosiji-cover-rating')?.syncRating?.();
+                if (!root.hidden) syncWarmCount();
             }
         },
         isOpen: () => !root.hidden,

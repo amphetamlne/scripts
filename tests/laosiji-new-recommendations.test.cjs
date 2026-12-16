@@ -964,13 +964,13 @@ test('驾驶舱滚动缓存当前加后七部大图，前进只补一部；返�
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(lookups,codes.slice(0,8));
     assert.deepEqual(bytes,codes.slice(0,8));
-    assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
+    assert.match(get('warm-count').textContent,/下一部.*大图未就绪 · 大图已缓存 8 \/ 8/);
     get('next').click();
     await new Promise(resolve => setImmediate(resolve));
     images.filter(img=>typeof img.onload === 'function').at(-1).onload();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(bytes,codes.slice(0,9));
-    assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
+    assert.match(get('warm-count').textContent,/下一部.*大图未就绪 · 大图已缓存 8 \/ 8/);
     get('previous').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(bytes,codes.slice(0,9), 'reverse navigation reuses the retained preview');
@@ -1354,4 +1354,36 @@ test('清除显式偏好保留其他时期、待看、已看、评分、站内�
     for (const name of Object.keys(records).slice(5)) assert.equal(page.values.get(key(name)),records[name]);
     assert.equal(page.values.has(other),true);
     assert.equal(page.model.clearExplicitPreferences('test').count,0);
+});
+
+
+test('待看跨页移除中间作品后，状态与右键导航指向同一部', async () => {
+    const codes=['FIRST-1','SECOND-2','THIRD-3'];
+    const prefix='laosijiRecommendations.data.v1.test.';
+    const seed=codes.map((code,index)=>[prefix+'saved.'+code,{code,saved:true,updatedAt:3-index}]);
+    const images=[];
+    const page=rankingPage(codes,{
+        seed,noPreview:true,
+        onCreate(tag,img) {
+            if(tag==='img') { img.decode=async()=>{}; images.push(img); }
+        },
+        warmPreview:async code=>({url:'https://fixture.invalid/'+code}),
+        preloadPreview:async url=>url.endsWith('SECOND-2')
+            ? {onDemandOnly:true} : {blob:new Blob(['fixture'],{type:'image/png'})},
+    });
+    page.control('saved').click();
+    page.control('resume').click();
+    const get=name=>page.body.children.at(-1).controls.get(name);
+    const flush=()=>new Promise(resolve=>setImmediate(resolve));
+    await flush();
+    images.find(img=>typeof img.onload==='function' && String(img.src).startsWith('blob:')).onload();
+    await flush();
+    assert.match(get('warm-count').textContent,/^下一部（SECOND-2）大图仅按需查看/);
+    page.values.set(prefix+'saved.SECOND-2',{code:'SECOND-2',saved:false,updatedAt:50});
+    page.state.window.listeners.get('focus')();
+    page.runTimer();
+    assert.match(get('warm-count').textContent,/^下一部（THIRD-3）大图已解码/);
+    get('next').click();
+    assert.match(get('title').textContent,/^THIRD-3/);
+    get('close').click();
 });
