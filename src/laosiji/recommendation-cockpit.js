@@ -315,7 +315,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 <div class="rec-cockpit-tools rec-cockpit-feedback" role="group" aria-label="作品反馈">
                     <button data-cockpit="save" type="button" aria-keyshortcuts="Space" aria-pressed="false">加入待看</button>
                     <button data-cockpit="like" type="button" aria-keyshortcuts="Enter" aria-pressed="false">多推类似</button>
-                    <button data-cockpit="dismiss" type="button">不感兴趣</button>
+                    <button data-cockpit="dismiss" type="button" title="这部作品不感兴趣，跳过">跳过这部</button>
                     <a data-cockpit="detail" class="button" href="#">站内详情</a>
                     <button data-cockpit="quick" type="button" hidden>快捷跳转</button>
                 </div>

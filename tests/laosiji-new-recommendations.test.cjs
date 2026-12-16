@@ -250,7 +250,7 @@ test('相邻的加入待看和不感兴趣仍沿用原有行为', () => {
     const page = rankingPage();
     page.button(code, '加入待看').onclick();
     assert.equal(page.values.get(page.key('saved.' + code)).saved, true);
-    page.button(code, '不感兴趣').onclick();
+    page.button(code, '这部不感兴趣').onclick();
     assert.equal(page.values.get(page.key('feedback.' + code)).action, 'dismiss');
     assert.equal(page.entries().some(card => card.dataset.code === code), false);
     page.control('undo').onclick();
@@ -280,7 +280,7 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     assert.equal(original[0].getAttribute('href'), '/tags?c1=1');
     page.control('undo').onclick();
     assert.equal(buttons[0].attributes.get('aria-pressed'), 'false');
-    choose(buttons[0], '不感兴趣（少推）');
+    choose(buttons[0], '少推这个类别');
     assert.equal(page.values.get(key).direction, 'less');
     assert.equal(page.values.get(key).code, undefined);
     assert.equal(buttons[0].dataset.tagDirection, 'less');
@@ -293,7 +293,7 @@ test('详情原链接可用，选择、撤销和暂停使用独立的类别偏�
     page.control('undo').onclick();
     assert.equal(buttons[0].dataset.tagDirection, 'less');
     const before = page.values.get(key);
-    choose(buttons[0], '不感兴趣（少推）');
+    choose(buttons[0], '少推这个类别');
     assert.equal(page.values.get(key), before, 'a repeated choice must not overwrite undo');
     choose(buttons[0], '取消标签偏好');
     assert.equal(page.values.has(key), false);
@@ -405,8 +405,8 @@ test('普通与推荐卡点同一套反馈，移出推荐不隐藏原始浏览�
     assert.ok(page.button(code, '已记录偏好'));
     action('加入待看').click();
     assert.ok(page.button(code, '已加入待看'));
-    action('不感兴趣').click();
-    assert.ok(action('已标记不感兴趣'));
+    action('这部不感兴趣').click();
+    assert.ok(action('已标记这部不感兴趣'));
     assert.ok(page.list.children.includes(ordinary));
     assert.equal(page.entries().some(card => card.dataset.code === code), false);
     page.control('undo').onclick();
@@ -1311,4 +1311,21 @@ test('演员推荐按明确偏好，类似演员排除共同作品并要求双�
     assert.equal(model.actorDiscovery(all,data).anchors.some(x=>['g','h','i','j','k'].includes(x.id)), false);
     assert.equal(model.mergeWork({actorGenders:{a:1}},{actorGenders:{a:2}}).actorGenders.a,3);
     assert.equal(model.mergeWork({actorGenders:{a:1}},{actorGenders:{b:2}}).actorGenders.a,1);
+});
+
+
+test('演员少推精确匹配站内 ID，影响下一批且和作品反馈、类别偏好独立', () => {
+    const {model} = rankingPage();
+    const muted = {code:'actor-a',label:'Aster',direction:'less'};
+    const works = new Map([
+        ['A-1',{code:'A-1',url:'/v/a1',actorIds:['actor-a'],actorNames:['Aster'],tags:['Amber']}],
+        ['B-2',{code:'B-2',url:'/v/b2',actorIds:['actor-b'],actorNames:['Aster'],tags:['Amber']}],
+    ]);
+    const data = {event:[],feedback:[],actorPreference:[muted],tag:[],limit:2};
+    const ranked = model.rank(works,new Map(),[],data,()=>false,()=>0);
+    assert.deepEqual([...ranked.map(work=>work.code)],['B-2','A-1']);
+    assert.match(ranked[1].reasons.join(' '),/已少推的演员 · Aster/);
+    assert.equal(ranked[0].mutedActors.length,0);
+    assert.equal(ranked[1].lessTags.length,0);
+    assert.equal(model.rank(works,new Map(),[],{...data,feedback:[{code:'A-1',action:'dismiss'}]},()=>false).length,1);
 });

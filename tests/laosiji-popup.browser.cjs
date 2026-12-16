@@ -297,14 +297,14 @@ async function run(browser) {
         assert.equal(await tag(item, 'Slate').isVisible(), true);
         assert.equal(await item.locator('.laosiji-card-stills > summary').isVisible(), true);
         assert.deepEqual(await item.locator('.laosiji-feedback-actions button').allTextContents(),
-            ['加入待看', '多推类似', '不感兴趣']);
+            ['加入待看', '多推类似', '这部不感兴趣']);
         await checkBounds(item);
     }
     await ordinary.getByRole('button',{name:'预览 4 星'}).click();
     await page.waitForFunction(() => document.querySelector('.laosiji-rec-card[data-code="TEST-01"] [aria-label="预览 4 星"]')?.getAttribute('aria-pressed') === 'true');
     await choose(ordinary, tag(ordinary, 'Slate'), '感兴趣（多推）');
     await pressed(tag(rec, 'Slate'), true);
-    await choose(rec, tag(rec, 'Slate'), '不感兴趣（少推）');
+    await choose(rec, tag(rec, 'Slate'), '少推这个类别');
     assert.equal(await tag(ordinary, 'Slate').getAttribute('data-tag-direction'), 'less');
     assert.equal(await page.locator('[data-rec="tag-preferences"]').locator('button[aria-label="取消少推：Slate"]').count(), 1);
     await page.locator('[data-rec="undo"]').click();
@@ -313,8 +313,8 @@ async function run(browser) {
     await pressed(tag(ordinary, 'Slate'), false);
     await feedback(ordinary, '多推类似').click();
     await pressed(feedback(rec, '已记录偏好'), true);
-    await feedback(ordinary, '不感兴趣').click();
-    await pressed(feedback(ordinary, '已标记不感兴趣'), true);
+    await feedback(ordinary, '这部不感兴趣').click();
+    await pressed(feedback(ordinary, '已标记这部不感兴趣'), true);
     await rec.waitFor({ state: 'detached' });
     const notice = page.locator('.laosiji-feedback-notice');
     assert.match(await notice.textContent(), /不感兴趣/);
@@ -355,7 +355,7 @@ async function run(browser) {
     await save(rec).click();
     await open(ordinary);
     await pressed(popupTag('Gold'), true);
-    await choose(frame, popupTag('Azure'), '不感兴趣（少推）');
+    await choose(frame, popupTag('Azure'), '少推这个类别');
     assert.equal(await popupTag('Azure').getAttribute('data-tag-direction'), 'less');
     assert.equal(await tag(ordinary, 'Azure').getAttribute('data-tag-direction'), 'less');
     await frame.getByText('Next', { exact: true }).click();
@@ -380,6 +380,23 @@ async function run(browser) {
         assert.doesNotMatch(await actor('b2').innerText(), /190cm/);
         assert.equal(new URL(await actor('a1').locator('a').first().getAttribute('href'), origin).href, origin + '/actors/a1');
     }
+    // The same actor's control is shared across the ordinary and recommendation card.
+    const actorToggle = (item, id) => item.locator('.laosiji-actor[data-actor-id="' + id + '"] .laosiji-actor-preference');
+    const actorBefore = await batch();
+    const originalNative = await page.locator('.movie-list > .item').evaluateAll(cards=>cards.map(card=>card.dataset.code));
+    const ordinaryInfo = ordinary.locator('.laosiji-card-metadata');
+    if (await ordinaryInfo.getAttribute('open') === null) await ordinaryInfo.locator(':scope > summary').click();
+    await actorToggle(ordinary,'a1').click();
+    await pressed(actorToggle(ordinary,'a1'),true);
+    await pressed(actorToggle(rec,'a1'),true);
+    await pressed(actorToggle(rec,'b2'),false);
+    assert.deepEqual(await batch(),actorBefore);
+    assert.deepEqual(await page.locator('.movie-list > .item').evaluateAll(cards=>cards.map(card=>card.dataset.code)),originalNative);
+    assert.equal(page.url(),origin+'/');
+    await page.locator('.laosiji-feedback-notice').getByRole('button',{name:'撤销',exact:true}).click();
+    await pressed(actorToggle(ordinary,'a1'),false);
+    await pressed(actorToggle(rec,'a1'),false);
+
     assert.equal(page.url(), origin + '/');
     assert.deepEqual(requests, [origin + '/', popup, popup, next, native]);
     await dynamic.locator('details.laosiji-card-metadata > summary').click();
@@ -500,7 +517,7 @@ async function run(browser) {
     await page.keyboard.press('Escape');
     assert.equal(await cockpit.isVisible(), true);
     assert.equal(await cockpitChip.getAttribute('aria-expanded'), 'false');
-    await choose(cockpit, cockpitChip, '不感兴趣（少推）');
+    await choose(cockpit, cockpitChip, '少推这个类别');
     assert.equal(await cockpitChip.getAttribute('data-tag-direction'), 'less');
     assert.equal(await tagEditor.count(),0);
     assert.notEqual(await tagPanel.getAttribute('open'),null);

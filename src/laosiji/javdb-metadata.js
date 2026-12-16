@@ -1,7 +1,7 @@
 // The parent owns storage and feedback. Only its own detail dialog calls this hook.
 let laosijiMountPopupPreferences;
 
-function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInfoEnabled }) {
+function laosijiJavdbMetadata({ model, setCategoryPreference, setActorPreference, readMore, actorInfoEnabled }) {
     const profiles = new Map();
     const actorId = value => /^[a-zA-Z0-9_-]+$/.test(value || '') ? value : '';
     let epoch;
@@ -66,7 +66,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         return actors;
     }
 
-    const tagState = { more: '感兴趣（多推）', less: '不感兴趣（少推）', neutral: '未标注' };
+    const tagState = { more: '感兴趣（多推）', less: '少推这个类别', neutral: '未标注' };
 
     function priorityLabels(labels, preferences, limit) {
         const direction = label => preferences.get(model.categoryKey(label))?.direction;
@@ -132,7 +132,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                     state.textContent = label;
                     const status = doc.createElement('span');
                     status.setAttribute('role', 'status');
-                    const options = new Map(Object.entries({ more: '感兴趣（多推）', less: '不感兴趣（少推）', neutral: '取消标签偏好' })
+                    const options = new Map(Object.entries({ more: '感兴趣（多推）', less: '少推这个类别', neutral: '取消标签偏好' })
                         .map(([direction, text]) => {
                             const button = doc.createElement('button');
                             button.className = 'laosiji-list-tag';
@@ -230,7 +230,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         return footer;
     }
 
-    function syncFooter(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget) {
+    function syncFooter(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget, mutedActors = new Map()) {
         resetIfNeeded();
         const [inlineTags, details] = footer.children;
         const tags = tagTarget || inlineTags;
@@ -282,10 +282,34 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                 node.textContent = name;
                 row.append(node);
                 if (facts) row.append(' · ' + facts);
+                if (id) {
+                    const preference = document.createElement('button');
+                    preference.type = 'button';
+                    preference.className = 'button is-small laosiji-actor-preference';
+                    row.append(preference);
+                }
                 return row;
             });
             cast.replaceChildren(...(rows.length ? rows : ['暂无演员资料']));
             cast.dataset.signature = actorSignature;
+        }
+
+        for (const row of cast.querySelectorAll('.laosiji-actor')) {
+            const id = row.dataset.actorId;
+            const button = row.querySelector('.laosiji-actor-preference');
+            if (!button) continue;
+            const label = row.querySelector('a').textContent;
+            const active = mutedActors.has(id);
+            button.textContent = active ? '已少推演员' : '少推演员';
+            button.disabled = !enabled;
+            button.setAttribute('aria-pressed', String(active));
+            button.setAttribute('aria-label', (active ? '取消少推演员：' : '少推演员：') + label);
+            button.title = '影响下一批推荐，保留站内作品与待看';
+            button.onclick = event => {
+                event?.preventDefault();
+                event?.stopPropagation();
+                if (!setActorPreference(id, label, !active)) button.textContent = '偏好未保存';
+            };
         }
 
         if (load._workCode !== work.code || load._epoch !== epoch || !enabled) {

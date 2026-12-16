@@ -17,7 +17,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             scheduleRefresh();
         },
     });
-    const cardMetadata = laosijiJavdbMetadata({ model, actorInfoEnabled, setCategoryPreference, readMore: media.load });
+    const cardMetadata = laosijiJavdbMetadata({ model, actorInfoEnabled, setCategoryPreference, setActorPreference, readMore: media.load });
     const tagStyles = `
         .laosiji-list-tag {font:inherit;max-width:100%;padding:2px 6px;border:1px solid #8886;border-radius:5px;
             background:transparent;color:inherit;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
@@ -122,6 +122,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-list-preferences {justify-content:space-between;flex:0 0 auto;padding:6px 8px;font-size:12px;line-height:1.5}
             .laosiji-list-tags {flex:1 0 100%;overflow-wrap:anywhere}
             .laosiji-list-preferences [hidden] {display:none!important}
+            .laosiji-actor-preference {margin:2px 4px;white-space:normal}
+            .laosiji-actor-preference[aria-pressed="true"] {border-style:dashed}
             .laosiji-list-preferences details {max-width:100%;min-width:0;overflow-wrap:anywhere}
             .laosiji-list-preferences .laosiji-card-metadata {flex:1 0 100%}
             /* Only list cards are compact. Cockpit and detail retain their existing controls. */
@@ -1010,7 +1012,26 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         return true;
     }
 
-    function syncCategoryControls(preferences, enabled, availableLabels = []) {
+    function setActorPreference(id, label, less) {
+        const {enabled, epoch} = model.config();
+        if (!enabled || !/^[a-z0-9_-]{1,40}$/i.test(id) || !model.actorName(label)) return false;
+        const key = model.dataKey(epoch, 'actorPreference', id);
+        try {
+            const previous = GM_getValue(key, null);
+            const next = less ? {code:id, label, direction:'less', updatedAt:Date.now()} : null;
+            if (next) GM_setValue(key, next);
+            else GM_deleteValue(key);
+            lastFeedback = {key, epoch, previous, next, tag:true};
+        } catch { return false; }
+        stable = tagsChanged = true;
+        render();
+        const message = (less ? '下一批少推演员 ' : '已取消少推演员 ') + label;
+        if (cockpit?.isOpen()) cockpit.notifyTag(message);
+        else offerUndo(message);
+        return true;
+    }
+
+    function syncCategoryControls(preferences, enabled, availableLabels = [], mutedActors = new Map()) {
         const selected = get('tag-preferences');
         if (selected) {
             const wanted = [...preferences.values()];
@@ -1020,7 +1041,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             get('preferences-summary').textContent = `类别偏好 · 多推 ${positive} / 少推 ${negative}`;
             if (enabled) {
                 const neutral = availableLabels.filter(label => !preferences.has(model.categoryKey(label))).slice(0, 24);
-                const signature = JSON.stringify([wanted, neutral]);
+                const signature = JSON.stringify([wanted, neutral, [...mutedActors]]);
                 if (selected.dataset.signature !== signature) {
                     const buttons = wanted.map(({ label, direction }) => {
                         const button = document.createElement('button');
@@ -1053,7 +1074,23 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                         cardMetadata.syncTags(pendingChips, neutral, preferences, enabled, document, '本页待标注');
                         pending.append(pendingChips);
                     }
-                    selected.replaceChildren(...rows, ...(neutral.length ? [pending] : []));
+                    const actors = document.createElement('div');
+                    actors.className = 'laosiji-pref-group';
+                    actors.dataset.direction = 'less';
+                    const heading = document.createElement('strong');
+                    heading.textContent = '少推的演员';
+                    actors.append(heading, ...[...mutedActors].map(([id,label]) => {
+                        const cancel = document.createElement('button');
+                        cancel.type = 'button';
+                        cancel.className = 'button is-small laosiji-rec-action';
+                        cancel.textContent = label + ' ×';
+                        cancel.setAttribute('aria-label', '取消少推演员：' + label);
+                        cancel.onclick = () => {
+                            if (setActorPreference(id, label, false)) (selected.querySelector('button') || get('undo')).focus();
+                        };
+                        return cancel;
+                    }));
+                    selected.replaceChildren(...rows, ...(neutral.length ? [pending] : []), ...(mutedActors.size ? [actors] : []));
                     selected.dataset.signature = signature;
                 }
             }
@@ -1142,7 +1179,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             button.setAttribute('aria-pressed', String(active));
             button.title = !enabled ? '请先启用个性化推荐' : action === 'more'
                 ? '后续推荐会参考此偏好，不会主动刷新当前卡片。' : action === 'dismiss'
-                    ? '只跳过这部；要调整类别请点标签。' : '';
+                    ? '只跳过这部作品。少推类别请点标签，少推演员请打开资料。' : '';
             button.onclick = event => {
                 event?.preventDefault();
                 event?.stopPropagation();
@@ -1163,7 +1200,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (savedView) bind(second, 'watched', feedback === 'watched', '已看', '已看');
         else {
             bind(second, 'more', feedback === 'more', '多推类似', '已记录偏好');
-            bind(third, 'dismiss', feedback === 'dismiss', '不感兴趣', '已标记不感兴趣');
+            bind(third, 'dismiss', feedback === 'dismiss', '这部不感兴趣', '已标记这部不感兴趣');
         }
     }
 
@@ -1183,8 +1220,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
     }
 
-    function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget) {
-        cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing, tagTarget);
+    function syncCardInfo(footer, work, state, preferences, enabled, spotlightMissing = false, tagTarget, mutedActors) {
+        cardMetadata.syncFooter(footer, work, state, preferences, enabled, spotlightMissing, tagTarget, mutedActors);
         media.bind(footer, work, enabled, { nested:footer.classList.contains('laosiji-list-dense') });
         if (!spotlightMissing) syncRating(footer, work.code, enabled, {compact:true});
     }
@@ -1330,7 +1367,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         attachCardTools(card);
     }
 
-    function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {}, feedbackByCode = new Map() }) {
+    function syncOrdinaryCards({ listed, works, savedCodes, preferences, enabled, state = {}, feedbackByCode = new Map(), mutedActors }) {
         if (popup?.button) {
             syncSave(popup.button, popup.work, savedCodes, enabled);
             syncRating(popup.rating, popup.work.code, enabled, {owner:popup.page});
@@ -1348,7 +1385,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             }
             const combined = model.mergeWork(work, works.get(work.code) || {});
             ensureCardTools(card, combined);
-            syncCardInfo(footer, combined, state, preferences, enabled);
+            syncCardInfo(footer, combined, state, preferences, enabled, false, undefined, mutedActors);
             syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), enabled);
             syncStartButton(footer, card, combined, enabled, 'native');
         }
@@ -1630,6 +1667,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (home) get('summary-saved').textContent = savedCodes.size ? '待看 ' + savedCodes.size : '待看';
         const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
         const preferences = model.tagPreferences(data.tag);
+        const mutedActors = model.actorPreferences(data.actorPreference);
         syncLoadedResults(home ? entries : [], savedCodes, true, works);
         get('native-cockpit').hidden = !browse.nativeEntry || !home || !ordinarySequence.length || view === 'saved';
         get('native-cockpit').textContent = discovery.section === 'rankings' ? '驾驶舱看本榜'
@@ -1639,8 +1677,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 && !document.querySelector('#laosiji-browse-settings[open]') && autoBoardEntry !== discovery.identity) openNativeCockpit();
         }
         if (filterable && resultFilter !== 'all') available = new Set(ordinarySequence.map(([, item]) => item.code));
-        syncCategoryControls(preferences, true, model.categoryNames(listed.flatMap(work => (works.get(work.code) || work).tags || [])));
-        syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
+        syncCategoryControls(preferences, true, model.categoryNames(listed.flatMap(work => (works.get(work.code) || work).tags || [])), mutedActors);
+        syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode, mutedActors });
         if (home && !shelf.open) return;
         if (view === 'actors') {
             cards.replaceChildren();
@@ -1723,7 +1761,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const footer = card.querySelector('.laosiji-list-preferences');
             const combined = model.mergeWork(work, works.get(work.code) || {});
             ensureCardTools(card, combined);
-            syncCardInfo(footer, combined, state, preferences, true);
+            syncCardInfo(footer, combined, state, preferences, true, false, undefined, mutedActors);
             syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved');
             syncStartButton(footer, card, combined, true, view === 'saved' && recordKind !== 'pending' ? 'records' : view);
         }
@@ -1917,8 +1955,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const { enabled, epoch } = model.config();
                 const cached = GM_getValue(model.dataKey(epoch, 'work', work.code), null);
                 const combined = model.mergeWork(work, cached || {});
-                const preferences = model.tagPreferences(model.collectData(epoch).tag);
-                syncCardInfo(footer, combined, library(), preferences, enabled, true, tagTarget);
+                const data = model.collectData(epoch);
+                const preferences = model.tagPreferences(data.tag);
+                syncCardInfo(footer, combined, library(), preferences, enabled, true, tagTarget, model.actorPreferences(data.actorPreference));
                 if (quickTags) {
                     const labels = model.categoryNames(combined.tags || []);
                     const signature = JSON.stringify([work.code, labels]);
@@ -1954,10 +1993,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     const scoped = new Map([...works].filter(([code]) => available.has(code) || continued.has(code)));
                     return model.rank(scoped, flags, favorites, inputs, isBlocked);
                 }
-                if (data.tag.some(item => item.direction === undefined || item.direction === 'more')) return model.rank(works, flags, favorites, inputs, isBlocked);
+                if (data.actorPreference.length || data.tag.some(item => item.direction === undefined || item.direction === 'more')) return model.rank(works, flags, favorites, inputs, isBlocked);
                 const isOfficial = work => Object.values(work.charts || {}).some(chart => chart.at > Date.now() - 172800000);
                 const boardWorks = new Map([...works].map(([code, work]) => [code, isOfficial(work) ? work : { ...work, url: '' }]));
-                const official = model.rank(boardWorks, flags, favorites, inputs, isBlocked).filter(work => !work.lessTags.length);
+                const official = model.rank(boardWorks, flags, favorites, inputs, isBlocked).filter(work => !work.lessTags.length && !work.mutedActors.length);
                 if (official.length >= limit) return official;
                 const unused = new Set([...excluded, ...official.map(work => work.code)]);
                 return [...official, ...model.rank(works, flags, favorites,
@@ -2235,7 +2274,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             created.push(newKey);
         }
         try {
-            for (const type of ['saved', 'feedback', 'review', 'tag', 'list']) {
+            for (const type of ['saved', 'feedback', 'review', 'tag', 'list', 'actorPreference']) {
                 for (const entry of data[type]) keepEntry(type, entry);
             }
             for (const entry of data.work) if (keep.has(entry.code)) keepEntry('work', entry);

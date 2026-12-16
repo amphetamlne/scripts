@@ -112,7 +112,7 @@ const laosijiRecommendations = (() => {
 
     function collectData(epoch) {
         const prefix = `${dataPrefix}${epoch}.`;
-        const groups = { event: [], work: [], feedback: [], saved: [], attribution: [], review: [], cover: [], list: [], tag: [], watch: [] };
+        const groups = { event: [], work: [], feedback: [], saved: [], attribution: [], review: [], cover: [], list: [], tag: [], watch: [], actorPreference: [] };
         for (const key of GM_listValues()) {
             if (!key.startsWith(prefix)) continue;
             const type = key.slice(prefix.length).split('.', 1)[0];
@@ -247,6 +247,11 @@ const laosijiRecommendations = (() => {
         return Object.fromEntries(merged);
     }
 
+    function actorPreferences(items) {
+        return new Map((items || []).filter(item => /^[a-z0-9_-]{1,40}$/i.test(item.code) && item.direction === 'less'
+            && actorName(item.label)).map(item => [item.code, item.label]));
+    }
+
     function actorDiscovery(works, data, {anchor = '', blockedActors = {}, metadata = new Map(), scope = 'female'} = {}) {
         const profiles = new Map();
         const signals = new Set([
@@ -255,6 +260,7 @@ const laosijiRecommendations = (() => {
             ...(data.review || []).filter(item => item.stars >= 4).map(item => item.code),
         ]);
         const preferences = tagPreferences(data.tag);
+        const lessActors = actorPreferences(data.actorPreference);
         for (const work of works.values()) {
             const actors = new Set(work.actorIds || []);
             const tags = work.tagsAuthoritative ? new Map(categoryNames(work.tags || []).map(label => [categoryKey(label), label])) : new Map();
@@ -308,7 +314,7 @@ const laosijiRecommendations = (() => {
                     .sort((a,b)=>b.weight-a.weight || a.label.localeCompare(b.label));
                 if (!evidence.length) continue;
                 similar.push({id:actor.id,name:actor.name,count,sample:right.count,anchorSample:left.count,
-                    tags:evidence.slice(0,3).map(x=>x.label),score:evidence.slice(0,3).reduce((sum,x)=>sum+x.weight,0)});
+                    tags:evidence.slice(0,3).map(x=>x.label),score:evidence.slice(0,3).reduce((sum,x)=>sum+x.weight,0) - (lessActors.has(actor.id) ? 3 : 0)});
             } else {
                 let liked = 0, avoided = 0;
                 const matched = new Set();
@@ -322,7 +328,7 @@ const laosijiRecommendations = (() => {
                     }
                     if (negative) avoided++;
                 }
-                const score = liked * 3 + matched.size * 2 - avoided * 2;
+                const score = liked * 3 + matched.size * 2 - avoided * 2 - (lessActors.has(actor.id) ? 4 : 0);
                 if (score > 0) picks.push({id:actor.id,name:actor.name,count,liked,tags:[...matched].slice(0,3),score});
             }
         }
@@ -430,6 +436,7 @@ const laosijiRecommendations = (() => {
             }
         }
         const preferences = tagPreferences(data.tag);
+        const lessActors = actorPreferences(data.actorPreference);
         const ranked = [];
         for (const work of works.values()) {
             const flags = library.get(work.code);
@@ -459,13 +466,16 @@ const laosijiRecommendations = (() => {
             const matchedPreferences = tags.filter(label => preferences.get(categoryKey(label))?.direction === 'more');
             const lessTags = tags.filter(label => preferences.get(categoryKey(label))?.direction === 'less');
             const preferenceBoost = Math.min(2.4, matchedPreferences.length * 1.2);
-            const preferencePenalty = Math.min(4.8, lessTags.length * 2.4);
+            const mutedActors = [...new Set(work.actorIds || [])].filter(id => lessActors.has(id))
+                .map(id => lessActors.get(id));
+            const preferencePenalty = Math.min(4.8, lessTags.length * 2.4) + Math.min(4, mutedActors.length * 2);
             const score = interest * 2.2 + qualityScore + listBoost + chartBoost + preferenceBoost - preferencePenalty - repeats;
             const top = related[0];
             const labels = { actor: '常看的演员', tag: '你常看的标签', series: '你关注的系列', maker: '你常看的片商', prefix: '与近期兴趣相关' };
             const reason = top?.value >= 0.22 ? labels[top.group] : votes >= 40 && quality >= 3.85 ? '评分高，评价人数多' : '发现新作品';
             const reasons = [];
             if (lessTags.length) reasons.push(`含已少推的类别 · ${lessTags.slice(0, 3).join('、')}`);
+            if (mutedActors.length) reasons.push(`含已少推的演员 · ${mutedActors.slice(0, 3).join('、')}`);
             if (matchedPreferences.length) reasons.push(`你偏好的类别 · ${matchedPreferences.slice(0, 3).join('、')}`);
             if (member) reasons.push(`来自你偏好的片单「${member.title}」`);
             else if (tagMatch) {
@@ -490,7 +500,7 @@ const laosijiRecommendations = (() => {
             const topics = related.filter(item => ['actor', 'tag', 'series'].includes(item.group)).map(item => item.key);
             const uncertainty = topics.length ? Math.max(...topics.map(key => 1 / Math.sqrt(1 + (exposure.get(key) || 0)))) : 0.4;
             ranked.push({ ...work, score, exploreScore: qualityScore + uncertainty * 1.25 + interest * 0.35 + listBoost * 0.25 + preferenceBoost - preferencePenalty - repeats,
-                lessTags,
+                lessTags, mutedActors,
                 reason: reasons[0] || reason, reasons, unseen: !activity?.exposed, topics,
                 actors: related.filter(item => item.group === 'actor').map(item => item.key) });
         }
@@ -511,7 +521,7 @@ const laosijiRecommendations = (() => {
             ranked.splice(ranked.indexOf(work), 1);
         };
         while (result.length < limit && ranked.length) {
-            const clean = ranked.filter(work => !work.lessTags.length);
+            const clean = ranked.filter(work => !work.lessTags.length && !work.mutedActors.length);
             // A specific category decision takes priority over actor diversity or exploration.
             const poolByTaste = clean.length ? clean : ranked;
             const varied = poolByTaste.filter(actorDiversity);
@@ -519,7 +529,7 @@ const laosijiRecommendations = (() => {
                 const distinct = work => work.topics.some(topic => !usedTopics.has(topic));
                 const eligible = varied.length ? varied : poolByTaste;
                 const unseen = eligible.filter(work => work.unseen);
-                const unrestricted = unseen.filter(work => !work.lessTags.length);
+                const unrestricted = unseen.filter(work => !work.lessTags.length && !work.mutedActors.length);
                 const explorationPool = unrestricted.length ? unrestricted : unseen;
                 const pool = explorationPool.filter(distinct);
                 const options = (pool.length ? pool : explorationPool)
@@ -758,7 +768,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, mergeActorGenders, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, actorPreferences, mergeActorGenders, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();
