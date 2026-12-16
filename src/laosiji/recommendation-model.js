@@ -209,6 +209,81 @@ const laosijiRecommendations = (() => {
             || (item.updatedAt || 0) > (completed.get(item.code).updatedAt || 0));
     }
 
+    function actorDiscovery(works, data, {anchor = '', blockedActors = {}} = {}) {
+        const profiles = new Map();
+        const signals = new Set([
+            ...pendingSaved(data).map(item => item.code),
+            ...(data.feedback || []).filter(item => item.action === 'more').map(item => item.code),
+            ...(data.review || []).filter(item => item.stars >= 4).map(item => item.code),
+        ]);
+        const preferences = tagPreferences(data.tag);
+        for (const work of works.values()) {
+            const actors = new Set(work.actorIds || []);
+            const tags = work.tagsAuthoritative ? new Map(categoryNames(work.tags || []).map(label => [categoryKey(label), label])) : new Map();
+            for (const id of actors) {
+                if (!/^[a-z0-9_-]{1,40}$/i.test(id) || blockedActors[id]) continue;
+                const known = profiles.get(id) || {id,name:'',works:new Map()};
+                const name = clean(work.actorLabels?.[id]);
+                if (name) known.name = name;
+                known.works.set(work.code,tags);
+                profiles.set(id,known);
+            }
+        }
+        const anchors = [...profiles.values()].filter(item => item.name)
+            .map(({id,name,works}) => ({id,name,count:works.size}))
+            .sort((a,b) => b.count-a.count || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+        const selected = profiles.get(anchor);
+        const compare = (a,b) => b.score-a.score || b.count-a.count || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+        const summarize = workTags => {
+            const map = new Map();
+            let count = 0;
+            for (const tags of workTags) {
+                if (!tags.size) continue;
+                count++;
+                for (const [key,label] of tags) {
+                    const old = map.get(key);
+                    map.set(key,{label,count:(old?.count || 0)+1});
+                }
+            }
+            return {map,count};
+        };
+        const similar = [], shared = [], picks = [];
+        for (const actor of profiles.values()) {
+            if (!actor.name || actor.id === anchor) continue;
+            const count = actor.works.size;
+            if (anchor) {
+                if (!selected) continue;
+                const sharedCount = [...actor.works.keys()].filter(code => selected.works.has(code)).length;
+                if (sharedCount) shared.push({id:actor.id,name:actor.name,count,score:sharedCount});
+                const left = summarize([...selected.works].filter(([code])=>!actor.works.has(code)).map(([,tags])=>tags));
+                const right = summarize([...actor.works].filter(([code])=>!selected.works.has(code)).map(([,tags])=>tags));
+                if (left.count < 2 || right.count < 2) continue;
+                const evidence = [...right.map].filter(([key]) => left.map.has(key) && preferences.get(key)?.direction !== 'less')
+                    .map(([key,value])=>({label:value.label,weight:Math.min(value.count/right.count,left.map.get(key).count/left.count)}))
+                    .sort((a,b)=>b.weight-a.weight || a.label.localeCompare(b.label));
+                if (!evidence.length) continue;
+                similar.push({id:actor.id,name:actor.name,count,sample:right.count,anchorSample:left.count,
+                    tags:evidence.slice(0,3).map(x=>x.label),score:evidence.slice(0,3).reduce((sum,x)=>sum+x.weight,0)});
+            } else {
+                let liked = 0, avoided = 0;
+                const matched = new Set();
+                for (const [code,tags] of actor.works) {
+                    if (signals.has(code)) liked++;
+                    let negative = false;
+                    for (const [key,label] of tags) {
+                        const direction = preferences.get(key)?.direction;
+                        if (direction === 'more') matched.add(label);
+                        if (direction === 'less') negative = true;
+                    }
+                    if (negative) avoided++;
+                }
+                const score = liked * 3 + matched.size * 2 - avoided * 2;
+                if (score > 0) picks.push({id:actor.id,name:actor.name,count,liked,tags:[...matched].slice(0,3),score});
+            }
+        }
+        return {anchors,picks:picks.sort(compare).slice(0,8),similar:similar.sort(compare).slice(0,5),shared:shared.sort(compare).slice(0,5)};
+    }
+
     function rank(works, library, favorites, data, isBlocked, random = Math.random) {
         const now = Date.now();
         const feedback = new Map(data.feedback.map(item => [item.code, item]));
@@ -638,7 +713,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();

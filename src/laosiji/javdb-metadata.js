@@ -82,11 +82,15 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
             editor.chip.setAttribute('aria-expanded', 'false');
             if (restoreFocus) editor.chip.focus();
         };
+        host._closeTagEditor = close;
         if (!host._tagFocusBound) {
             host._tagFocusBound = true;
-            host.addEventListener('focusout', event => {
-                if (event.relatedTarget && !host.contains(event.relatedTarget)) close(false);
-            });
+            const leftEditor = event => {
+                if (event.relatedTarget && !host.contains(event.relatedTarget)
+                    && !host._tagEditorMount?.contains(event.relatedTarget)) close(false);
+            };
+            host.addEventListener('focusout', leftEditor);
+            host._tagEditorMount?.addEventListener('focusout', leftEditor);
         }
         const signature = JSON.stringify(labels);
         if (host.dataset.signature !== signature) {
@@ -103,7 +107,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                     if (!direction || event.repeat || event.altKey || event.ctrlKey || event.metaKey || chip.disabled) return;
                     event.preventDefault();
                     event.stopPropagation();
-                    setCategoryPreference(label, direction);
+                    if (setCategoryPreference(label, direction)) close(true);
                 });
                 chip.onclick = event => {
                     event?.preventDefault();
@@ -144,7 +148,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
                             return [direction, button];
                         }));
                     row.append(state, ...options.values(), status);
-                    host.append(row);
+                    (host._tagEditorMount || host).append(row);
                     host._tagEditor = { chip, row, options };
                     chip.setAttribute('aria-expanded', 'true');
                     updateEditor();

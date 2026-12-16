@@ -171,6 +171,7 @@ async function run(browser) {
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'}), pacingMs:120};
             };
             deps.warmPreview = async code => {
+                if (mode === 'miss-then-warm' && code === 'TEST-01') return {};
                 if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + (mode === 'shared-preview' && ['TEST-091','TEST-092'].includes(code) ? 'shared' : code) + '.png',
                     source:code === 'TEST-093' ? 'https://unverified.example/private' : code === 'TEST-02' ? 'projectjav' : 'javfree', pacingMs:40};
                 if (code === 'TEST-084') await new Promise(resolve => setTimeout(resolve, 1050));
@@ -427,11 +428,11 @@ async function run(browser) {
     const current = await cockpit.locator('[data-cockpit="title"]').textContent();
     const tagPanel = cockpit.locator('footer [data-cockpit="tag-controls"]');
     const toggleTags = tagPanel.locator(':scope > summary');
-    assert.equal(await tagPanel.getAttribute('open'), null);
+    assert.notEqual(await tagPanel.getAttribute('open'), null);
     assert.equal(await cockpit.locator('[data-cockpit="card-meta"] button.laosiji-list-tag').count(), 0);
-    const inlineTags = cockpit.locator('[data-cockpit="quick-tags"] > button');
+    const inlineTags = cockpit.locator('[data-cockpit="tags"] > button');
     assert.ok((await inlineTags.count()) >= 2);
-    const neutral = cockpit.locator('[data-cockpit="quick-tags"] > button[data-tag-direction="neutral"]').first();
+    const neutral = cockpit.locator('[data-cockpit="tags"] > button[data-tag-direction="neutral"]').first();
     assert.equal(await neutral.isVisible(), true);
     const initialRequestCount = requests.length;
     const targetLabel = await neutral.textContent();
@@ -477,7 +478,7 @@ async function run(browser) {
     await mode('card').click();
     assert.equal(await cockpit.locator('iframe').count(), 0);
     await pressed(mode('card'), true);
-    await toggleTags.click();
+    assert.notEqual(await tagPanel.getAttribute('open'),null);
     const cockpitChip = tag(tagPanel, "Gold");
     const cockpitLabel = await cockpitChip.textContent();
     const cockpitRequests = requests.length;
@@ -487,6 +488,9 @@ async function run(browser) {
     assert.equal(await cockpitChip.getAttribute('aria-expanded'), 'false');
     await choose(cockpit, cockpitChip, '不感兴趣（少推）');
     assert.equal(await cockpitChip.getAttribute('data-tag-direction'), 'less');
+    assert.equal(await tagEditor.count(),0);
+    assert.notEqual(await tagPanel.getAttribute('open'),null);
+    assert.equal(await cockpitChip.evaluate(el=>document.activeElement===el),true);
     assert.equal(await cockpit.locator('[data-cockpit="title"]').textContent(), current);
     const source = current.includes('TEST-01') ? ordinary : page.locator('.movie-list > .item[data-code="TEST-02"]');
     assert.equal(await tag(source, cockpitLabel).getAttribute('data-tag-direction'), 'less');
@@ -1137,6 +1141,19 @@ async function run(browser) {
     await fallback.waitFor({state:'hidden'});
     assert.equal(await page.locator('.jav-dialog-open-frame').evaluate(node=>document.activeElement===node),true);
     assert.equal(requests.filter(url=>url===blankDetail || url===normalDetail).length,beforeLateDetails);
+    // Late hydration can also *remove* a previously visible detail, or hide its parent.
+    await frame.locator('main').evaluate(main=>{main.style.opacity='0';});
+    await retry.waitFor({timeout:2500});
+    assert.equal(await fallback.getAttribute('data-phase'),'retry');
+    await frame.locator('main').evaluate(main=>{main.style.opacity='';});
+    await fallback.waitFor({state:'hidden'});
+    await frame.locator('main').evaluate(main=>{main.replaceChildren();});
+    await retry.waitFor({timeout:2500});
+    await frame.locator('main').evaluate(main=>{
+        main.innerHTML='<div class="video-panel">此处只有通用框架</div>';
+    });
+    assert.equal(await fallback.isVisible(),true);
+    assert.equal(requests.filter(url=>url===blankDetail || url===normalDetail).length,beforeLateDetails);
     await page.keyboard.press('Escape');
     await page.locator('.jav-dialog-open-frame').waitFor({state:'detached'});
     // Same-origin storage models userscript state shared by two independent tabs.
@@ -1225,6 +1242,52 @@ async function run(browser) {
     assert.equal(await preferences.getByLabel('驾驶舱默认画面').inputValue(),'preview');
     await preferences.getByRole('button',{name:'关闭',exact:true}).click();
     await peer.close();
+    await visit(pendingTest,'miss-then-warm');
+    await page.locator('.movie-list .item[data-code="TEST-01"] .laosiji-cockpit-start').click();
+    const warmCount = cockpit.locator('[data-cockpit="warm-count"]');
+    await cockpit.locator('[data-cockpit="retry"]').waitFor({timeout:7000});
+    // A normal miss still exposes Retry, but must not stop the next two works from warming and decoding.
+    await warmCount.filter({hasText:'大图已缓存 2 / 3'}).waitFor();
+    await warmCount.filter({hasText:'邻近大图已解码'}).waitFor();
+    assert.equal(await page.evaluate(()=>fixtureBufferedBytes.length),2);
+    await cockpit.locator('[data-cockpit="next"]').click();
+    const nextPrepared = await cockpit.locator('[data-cockpit="picture"]').evaluate(el=>[
+        el.dataset.kind,el.getAttribute('aria-busy'),el.querySelector('img')?.complete,
+    ]);
+    assert.deepEqual(nextPrepared,['sheet','false',true]);
+    await cockpit.locator('[data-cockpit="next"]').click();
+    await cockpit.locator('img.rec-cockpit-sheet').waitFor();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-03/);
+    assert.equal(await page.evaluate(()=>fixtureBufferedBytes.length),2);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    // Actor-only route is valid even when there is no movie grid or recommendation candidate.
+    const actorIndex = origin+'/actors';
+    documents.set(actorIndex, '<main><a href="/actors/a1">Aster</a><a href="/actors/d2">Dahlia</a><a href="/actors/n3">New actor</a></main>');
+    await visit(actorIndex);
+    await page.evaluate(() => {
+        GM_setValue('laosijiRecommendations.settings.v1',{enabled:true,epoch:'actors-test',browse:{autoCategories:false}});
+        const p='laosijiRecommendations.data.v1.actors-test.';
+        const labels={a1:'Aster',d2:'Dahlia',b2:'Birch'};
+        const works=[['A1',['a1']],['A2',['a1']],['D1',['d2']],['D2',['d2']],['S1',['a1','b2']]];
+        for(const [code,actorIds] of works) GM_setValue(p+'work.'+code,{code,actorIds,tags:['Azure'],tagsAuthoritative:true,
+            actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]])),updatedAt:Date.now()});
+        GM_setValue(p+'saved.D1',{code:'D1',saved:true,updatedAt:Date.now()});
+    });
+    const beforeActors = requests.length;
+    await page.locator('[data-rec="actor-discover"]').click();
+    const actors = page.locator('[data-rec="actor-discovery"]');
+    await actors.getByRole('heading',{name:'按你的偏好推荐',exact:true}).waitFor();
+    await actors.getByRole('heading',{name:'本页演员（站内列表）'}).waitFor();
+    await actors.getByRole('button',{name:'查看类似演员：Aster',exact:true}).click();
+    await actors.getByRole('heading',{name:'类似演员',exact:true}).waitFor();
+    assert.equal(await actors.getByRole('link',{name:'Dahlia',exact:true}).getAttribute('href'),origin+'/actors/d2');
+    assert.match(await actors.locator('.laosiji-actor-result-group').nth(0).textContent(),/独立样本 3\/2 部/);
+    assert.match(await actors.locator('.laosiji-actor-result-group').nth(1).textContent(),/共同出演 1 部/);
+    assert.equal(requests.length,beforeActors,'actor discovery uses only local evidence and current links');
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'actor-discovery.png')
+    });
+
     assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }

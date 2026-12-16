@@ -1286,3 +1286,22 @@ test('从推荐卡开始保留明确选中的作品，跳过队列内其他已�
     page.list.children[0].querySelector('.laosiji-cockpit-start').click();
     assert.equal(get('progress').textContent,'1 / 5');
 });
+
+test('演员推荐按明确偏好，类似演员排除共同作品并要求双方独立类别样本', () => {
+    const model = rankingPage().model;
+    const labels={a:'Anchor',b:'Co-star',c:'Indirect',d:'Similar',e:'Inherited only',f:'Blocked'};
+    const work = (code,actorIds,tagsAuthoritative=true)=>[code,{code,actorIds,tags:['Sample'],tagsAuthoritative,
+        actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]]))}];
+    const all = new Map([
+        work('001',['a','b']),work('002',['b','c']),work('003',['a']),work('004',['a']),
+        work('005',['d']),work('006',['d']),work('007',['e'],false),work('008',['e'],false),
+        work('009',['f']),work('010',['f']),
+    ]);
+    const data={saved:[{code:'005',saved:true,updatedAt:1}],tag:[{code:'sample',label:'Sample',direction:'more'}]};
+    const result=model.actorDiscovery(all,data,{anchor:'a',blockedActors:{f:true}});
+    assert.deepEqual([...result.shared.map(x=>x.id)],['b']);
+    assert.deepEqual([...result.similar.map(x=>x.id)],['d']);
+    assert.equal(result.similar[0].anchorSample,3);
+    assert.equal(result.similar[0].sample,2);
+    assert.equal(model.actorDiscovery(all,data).picks[0].id,'d');
+});

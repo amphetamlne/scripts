@@ -224,6 +224,20 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations [data-rec="settings"] {position:relative;color:var(--laosiji-workspace-muted)}
             #laosiji-recommendations [data-rec="settings-actions"] {padding:4px;border-radius:8px}
             #laosiji-recommendations [data-rec="cards"] {min-width:0}
+            #laosiji-recommendations .laosiji-actor-picker {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+            #laosiji-recommendations .laosiji-actor-picker select {max-width:100%;color:inherit;background:var(--laosiji-workspace-raised);
+                border:1px solid var(--laosiji-workspace-line);border-radius:7px;padding:4px 6px}
+            #laosiji-recommendations .laosiji-actor-result-group {margin-block:8px}
+            #laosiji-recommendations .laosiji-actor-result-group h3 {font-size:.93rem;margin:0 0 5px;color:inherit}
+            #laosiji-recommendations .laosiji-actor-results {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(145px,100%),1fr));gap:7px}
+            #laosiji-recommendations .laosiji-actor-result {display:block;min-width:0;padding:9px;text-decoration:none;
+                border:1px solid var(--laosiji-workspace-line);border-radius:8px;background:var(--laosiji-workspace-raised)}
+            #laosiji-recommendations .laosiji-actor-result:hover {border-color:var(--laosiji-workspace-accent)}
+            #laosiji-recommendations .laosiji-actor-result strong {display:block;color:var(--laosiji-workspace-accent);overflow-wrap:anywhere}
+            #laosiji-recommendations .laosiji-actor-result small {display:block;color:var(--laosiji-workspace-muted);line-height:1.4}
+            #laosiji-recommendations .laosiji-actor-result button {margin-top:5px}
+
+
             [data-laosiji-result-filters] {box-sizing:border-box;border:1px solid #76879b55;border-radius:9px;
                 padding:5px 7px;margin-bottom:8px;background:#7590a412;min-width:0}
             [data-laosiji-result-filters] > [role="status"] {font-size:12px;opacity:.8}
@@ -250,6 +264,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         ${home ? `<summary>${homepage ? '浏览工作台' : '本页推荐与待看'}<button type="button" class="button is-small laosiji-rec-action" data-rec="summary-saved" hidden>待看</button></summary>` : '<strong class="laosiji-workbench-title">相似作品与待看</strong>'}
         <div class="laosiji-workbench-tabs">
             <button type="button" class="button is-small laosiji-rec-action" data-rec="recommended" aria-pressed="true">推荐</button>
+            <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-discover" aria-pressed="false">演员推荐</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="saved" aria-pressed="false">待看</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="native-cockpit" hidden>驾驶舱浏览本页</button>
             <details data-rec="settings">
@@ -303,6 +318,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             <small data-rec="status" role="status"></small>
         </div>
         <div data-rec="detail-rating" hidden></div>
+        <section data-rec="actor-discovery" hidden aria-label="演员推荐">
+            <div class="laosiji-actor-picker">
+                <label>类似演员 <select data-rec="actor-anchor" aria-label="选一位演员查看类似演员"></select></label>
+                <small data-rec="actor-disclaimer">只用本机已收录作品，不根据外貌排序。</small>
+            </div>
+            <div data-rec="actor-results"></div>
+        </section>
         <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
     const get = name => shelf.querySelector(`[data-rec="${name}"]`);
     const cards = get('cards');
@@ -330,7 +352,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }));
     filters.append(filterStatus);
     const networkSeen = new Set();
-    let view = 'recommended';
+    let view = 'recommended', actorAnchor;
     const boardIntentKey = 'laosijiCockpitBoardIntent.v1';
     let autoBoardEntry;
     const pendingResumeKey = 'laosijiRecommendations.pendingResume.v1';
@@ -972,7 +994,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (!cockpit?.isOpen()) offerUndo(direction === 'neutral' ? '已取消标签偏好' : direction === 'less' ? '已记录少推标签' : '已记录多推标签');
         else {
             cockpit?.onCategoryChanged();
-            cockpit?.notify(direction === 'neutral' ? `已取消「${label}」的偏好`
+            cockpit?.notifyTag(direction === 'neutral' ? `已取消「${label}」的偏好`
                 : `「${label}」已设为${direction === 'less' ? '不感兴趣（少推）' : '感兴趣（多推）'}`);
         }
         return true;
@@ -1406,6 +1428,66 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         };
     }
 
+    function renderActorDiscovery(works, data, state) {
+        const nativeHere = new Map();
+        for (const node of document.querySelectorAll('a[href*="/actors/"]')) {
+            if (shelf.contains(node)) continue;
+            if (!URL.canParse(node.href, location.href)) continue;
+            const url = new URL(node.href, location.href);
+            const id = url.origin === location.origin && /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(url.pathname)?.[1];
+            const name = model.clean(node.textContent || node.querySelector('img')?.alt);
+            if (id && name && !state.blacklist?.actors?.[id]) nativeHere.set(id, name);
+            if (nativeHere.size >= 60) break;
+        }
+        const eligible = new Map([...works].filter(([, work]) => !resource.isWorkBlacklisted(work, state)));
+        if (actorAnchor === undefined) actorAnchor = /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(location.pathname)?.[1] || '';
+        const result = model.actorDiscovery(eligible, data, {anchor:actorAnchor,blockedActors:state.blacklist?.actors});
+        const choices = new Map(result.anchors.map(({id,name})=>[id,name]));
+        for (const [id,name] of nativeHere) if (!choices.has(id)) choices.set(id,name);
+        const select = get('actor-anchor');
+        if (actorAnchor && !choices.has(actorAnchor)) choices.set(actorAnchor, '当前演员');
+        const signature = JSON.stringify([...choices]);
+        if (select.dataset.signature !== signature) {
+            select.replaceChildren(...[['','按我的偏好推荐'], ...[...choices].slice(0,80)].map(([id,name])=>{
+                const option = document.createElement('option'); option.value=id; option.textContent=name; return option;
+            }));
+            if (actorAnchor && ![...select.options].some(option=>option.value===actorAnchor)) {
+                const option=document.createElement('option'); option.value=actorAnchor; option.textContent=choices.get(actorAnchor); select.append(option);
+            }
+            select.dataset.signature = signature;
+        }
+        select.value = actorAnchor;
+        const host = get('actor-results');
+        const groups = actorAnchor ? [['类似演员',result.similar,item=>`相似类别：${item.tags.join('、')} · 独立样本 ${item.anchorSample}/${item.sample} 部`],
+            ['共同出演（不等于相似）',result.shared,item=>`共同出演 ${item.score} 部 · 本机记录`]]
+            : [['按你的偏好推荐',result.picks,item=>[
+                item.liked ? `有 ${item.liked} 部你加入待看、点过多推或给过高分` : '',
+                item.tags.length ? `匹配类别：${item.tags.join('、')}` : '',
+            ].filter(Boolean).join(' · ')],
+            ['本页演员（站内列表）',[...nativeHere].filter(([id])=>!result.picks.some(item=>item.id===id)).slice(0,12).map(([id,name])=>({id,name})),()=> '打开站内作品页']];
+        host.replaceChildren(...groups.filter(([,items])=>items.length).map(([title,items,describe])=>{
+            const section=document.createElement('section');
+            section.className='laosiji-actor-result-group';
+            const heading=document.createElement('h3'); heading.textContent=title;
+            const grid=document.createElement('div');grid.className='laosiji-actor-results';
+            grid.append(...items.map(item=>{
+                const card=document.createElement('article');card.className='laosiji-actor-result';
+                const link=document.createElement('a');
+                link.href=new URL('/actors/'+encodeURIComponent(item.id),location.origin).href;
+                const name=document.createElement('strong');name.textContent=item.name;
+                const reason=document.createElement('small');reason.textContent=describe(item);
+                const similar=document.createElement('button');similar.type='button';similar.className='button is-small laosiji-rec-action';
+                similar.textContent='看类似';similar.setAttribute('aria-label','查看类似演员：'+item.name);
+                similar.onclick=()=>{actorAnchor=item.id;render();select.focus({preventScroll:true});};
+                link.append(name);card.append(link,reason,similar);return card;
+            }));
+            section.append(heading,grid);return section;
+        }));
+        get('status').textContent = actorAnchor && !result.similar.length
+            ? '类似演员样本不足：至少需要双方各两部独立、已确认类别的作品。'
+            : !actorAnchor && !result.picks.length ? '还没有足够的本机偏好记录；本页演员不是个性化推荐。' : '';
+    }
+
     function matchesLocalRecord(work, input) {
         const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '');
         const fields = [work.code, work.title, ...(work.actorNames || []), ...Object.values(work.actorLabels || {})].map(normalize);
@@ -1422,11 +1504,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         get('detail-rating').hidden = !detail || !enabled;
         if (detail) syncRating(get('detail-rating'), model.workCode(detailCode()), enabled);
         get('library').hidden = !resource.open;
-        get('recommended').hidden = get('saved').hidden = !enabled;
+        get('recommended').hidden = get('saved').hidden = get('actor-discover').hidden = !enabled;
+        get('actor-discover').setAttribute('aria-pressed', String(view === 'actors'));
+        get('actor-discovery').hidden = !enabled || view !== 'actors';
         get('local-record-filters').hidden = !enabled || view !== 'saved';
         get('recommended').setAttribute('aria-pressed', String(view === 'recommended'));
         get('saved').setAttribute('aria-pressed', String(view === 'saved'));
-        get('refresh').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled || view === 'saved';
+        get('refresh').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled || view !== 'recommended';
         get('resume').hidden = get('empty-next').hidden = get('native-cockpit').hidden = true;
         get('discover').textContent = dedicated ? '收起扩展推荐' : '展开更多推荐';
         get('discover').href = dedicated ? '#' : '#laosiji-recommendations';
@@ -1488,9 +1572,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         syncDiscovery(discovery, available.size > 0);
         const otherWithoutCards = discovery.section === 'other' && !available.size;
         const nativeOnly = home && (otherWithoutCards || (!available.size && pageOnly && !!(discovery.section || discovery.search)));
-        get('scope').hidden = otherWithoutCards || view === 'saved';
+        get('scope').hidden = otherWithoutCards || view !== 'recommended';
         if (nativeOnly) get('apply-tags').hidden = true;
-        get('cockpit').hidden = get('refresh').hidden = nativeOnly || view === 'saved';
+        get('cockpit').hidden = get('refresh').hidden = nativeOnly || view !== 'recommended';
         if (!home || shelf.open) model.rememberWorks(current?.code ? [...listed, current] : listed, epoch);
         const data = model.collectData(epoch);
         data.saved = model.activeSaved(data);
@@ -1516,6 +1600,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         syncCategoryControls(preferences, true, model.categoryNames(listed.flatMap(work => (works.get(work.code) || work).tags || [])));
         syncOrdinaryCards({ listed: home ? entries : [], works, savedCodes, preferences, enabled: true, state, feedbackByCode });
         if (home && !shelf.open) return;
+        if (view === 'actors') {
+            cards.replaceChildren();
+            previousCards = '';
+            currentCodes = new Set();
+            get('actors').hidden = true;
+            renderActorDiscovery(works, data, state);
+            return;
+        }
         if (nativeOnly && view === 'recommended') {
             cards.replaceChildren();
             get('actors').hidden = true;
@@ -2058,6 +2150,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         refreshSelection();
     }
     get('recommended').onclick = () => switchView('recommended');
+    get('actor-discover').onclick = () => switchView('actors');
+    get('actor-anchor').onchange = () => { actorAnchor = get('actor-anchor').value; render(); };
     get('saved').onclick = () => switchView('saved');
     get('record-kind').onchange = render;
     get('record-search').oninput = scheduleRefresh;
