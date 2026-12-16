@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.62
+// @version      3.5.63
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -488,7 +488,8 @@ function laosijiPreviewCodeMatches(value, code) {
 
 function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources, load, makeBackground, wait = delay => new Promise(done => setTimeout(done, delay)) }) {
     const inFlight = new Map(), jobs = [];
-    let active = null, nextStart = 0, priorityOrder = 0, sourceCursor = 0;
+    const active = new Set();
+    let nextStart = 0, priorityOrder = 0, sourceCursor = 0;
     const missing = () => ({ url: '', source: null });
     const valid = item => item?.value && item.cachedAt > Date.now() - (item.value.url ? 12 * 3600000 : 20 * 60000);
     async function resolve(code, job) {
@@ -496,7 +497,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         const guard = makeBackground(job.live, job.priority, signal);
         let taskPacing = 0;
         const pacing = () => Math.round(taskPacing + (guard.pacingMs?.() || 0));
-        const unavailable = () => ({ ...missing(), pacingMs:pacing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0,
+        const unavailable = () => ({ ...missing(), cancelled:signal.aborted || !job.live(), pacingMs:pacing(), blocked: guard.blocked(), retryAt: guard.retryAt?.() || 0,
             ...(guard.softPause?.() ? {softPause:true} : {}) });
         if (guard.stopped()) return unavailable();
         // An image already known to be on-demand does not start a request in this lane.
@@ -505,10 +506,24 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         }
         const pacingStart = Date.now();
         const slot = Math.max(nextStart, pacingStart);
-        await laosijiPreviewWait(wait, slot - pacingStart, signal);
+        const reserved = nextStart = slot + 1200;
+        try { await laosijiPreviewWait(wait, slot - pacingStart, signal); }
+        catch (error) {
+            if (nextStart === reserved) nextStart = slot;
+            if (signal.aborted) return unavailable();
+            throw error;
+        }
         if (slot > pacingStart) taskPacing = Math.max(0, Date.now() - pacingStart);
-        if (signal.aborted || guard.stopped()) return unavailable();
-        nextStart = slot + 1200;
+        if (signal.aborted || guard.stopped()) {
+            if (nextStart === reserved) nextStart = slot;
+            return unavailable();
+        }
+        if (job.display) {
+            try { await guard.reserveStart?.(); }
+            catch { return unavailable(); }
+            if (!guard.stopped()) await job.display(signal);
+            return unavailable();
+        }
         if (job.image) {
             try {
                 const response = await guard.forSource('image', job.provenance)(code);
@@ -534,27 +549,27 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
     }
 
     function pump() {
-        if (active) return;
         for (let i = jobs.length - 1; i >= 0; i--) {
             if (!jobs[i].live()) {
                 const [stale] = jobs.splice(i, 1);
-                stale.finish(missing());
+                stale.finish({...missing(), cancelled:true});
             }
         }
-        if (!jobs.length) return;
-        let index = 0, priority = 0;
-        for (let i = 0; i < jobs.length; i++) {
-            const score = jobs[i].priority();
-            if (score > priority) { priority = score; index = i; }
+        while (jobs.length && active.size < 2) {
+            const index = jobs.reduce((best, next, i) => next.priority() > jobs[best].priority() ? i : best, 0);
+            const job = jobs[index];
+            // Only cockpit lookups/transfers can overlap. Native on-demand display has no output
+            // response metadata here, so reserve an exclusive slot until its image settles.
+            if (active.size && (job.display || !job.cockpit || [...active].some(item => item.display || !item.cockpit))) return;
+            jobs.splice(index, 1);
+            active.add(job);
+            const queueMs = Math.max(0, Date.now() - job.queuedAt);
+            resolve(job.code, job).then(result => job.finish({...result, queueMs}), job.fail)
+                .finally(() => { active.delete(job); pump(); });
         }
-        const [job] = jobs.splice(index, 1);
-        active = job;
-        const queueMs = Math.max(0, Date.now() - job.queuedAt);
-        resolve(job.code, job).then(result => job.finish({...result, queueMs}), job.fail)
-            .finally(() => { active = null; pump(); });
     }
 
-    const get = (code, visible, prioritized = !visible, image = false, provenance, refreshMissing = false, exclude = '') => {
+    const get = (code, visible, prioritized = !visible, image = false, provenance, refreshMissing = false, exclude = '', cockpit = false) => {
         const id = image ? String(code || '') : String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
         const cacheId = image ? 'image:' + id : exclude ? 'retry:' + id + ':' + exclude : id;
@@ -572,7 +587,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code:id, subscribers, image, provenance, refreshMissing, exclude, controller:new AbortController() };
+        const job = { code:id, subscribers, image, provenance, refreshMissing, exclude, cockpit, controller:new AbortController() };
         job.live = () => !job.controller.signal.aborted && [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
@@ -583,17 +598,26 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
                 const item = await read(`thumb_preview_v1_${id}`);
                 if (valid(item) && (item.value.url ? item.value.url !== exclude : !job.refreshMissing)) return item.value;
             }
-            if (!job.live()) return missing();
+            if (!job.live()) return {...missing(), cancelled:true};
             return new Promise((finish, fail) => { Object.assign(job, {finish,fail,queuedAt:Date.now()}); jobs.push(job); pump(); });
         }).finally(() => { if (inFlight.get(cacheId) === job) inFlight.delete(cacheId); });
         inFlight.set(cacheId, job);
         return job.task;
     };
-    get.image = (url, visible, prioritized = false, source) => get(url, visible, prioritized, true, source);
     get.retry = (code, visible, exclude) => get(code, visible, true, false, undefined, true, exclude);
+    get.cockpit = (code, visible, prioritized, retry, exclude) =>
+        get(code, visible, prioritized, false, undefined, !!retry, exclude, true);
+    get.image = (url, visible, prioritized = false, source, cockpit = false) =>
+        get(url, visible, prioritized, true, source, false, '', cockpit);
+    get.display = (display, live) => new Promise((finish, fail) => {
+        const order = ++priorityOrder;
+        const controller = new AbortController();
+        jobs.push({display, live, priority:() => order, controller, queuedAt:Date.now(), finish, fail, cockpit:true});
+        pump();
+    });
     get.prune = () => {
-        if (active && !active.live()) active.controller.abort();
-        else pump();
+        for (const job of active) if (!job.live()) job.controller.abort();
+        pump();
     };
     return get;
 }
@@ -659,6 +683,7 @@ function laosijiPreviewBackground(request, {
     let stoppedUntil = Number(loadStop()) || 0, nextRequest = 0, softUntil = 0;
     let pace = Math.max(baseline, Math.min(14400, Number(loadPace()) || baseline));
     let recovering = Boolean(stoppedUntil), successes = 0;
+    const sourceTails = new Map();
     const blocked = () => now() < stoppedUntil;
     function allowed(url) {
         return url.protocol === 'https:' && hosts.has(url.hostname) && !url.username && !url.password && !url.port;
@@ -681,7 +706,8 @@ function laosijiPreviewBackground(request, {
 
     function stop(retry, fallback) {
         const next = /^\d+$/.test(retry || '') ? now() + Number(retry) * 1000 : Date.parse(retry || '');
-        stoppedUntil = Number.isFinite(next) && next > now() ? next : now() + fallback;
+        const deadline = Number.isFinite(next) && next > now() ? next : now() + fallback;
+        stoppedUntil = Math.max(stoppedUntil, deadline);
         recovering = true;
         slowDown();
         saveStop(stoppedUntil);
@@ -698,8 +724,25 @@ function laosijiPreviewBackground(request, {
             softUntil = now() + Math.max(20000, pace * 3);
             throw new Error('Preview temporarily unavailable');
         }
+        async function reserveStart() {
+            if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
+            const start = now();
+            const slot = Math.max(nextRequest, start);
+            const reserved = nextRequest = slot + pace;
+            try { await laosijiPreviewWait(wait, slot - start, signal); }
+            catch (error) {
+                if (nextRequest === reserved) nextRequest = slot;
+                throw error;
+            }
+            if (slot > start) sourcePacing += Math.max(0, now() - start);
+            if (stopped()) {
+                if (nextRequest === reserved) nextRequest = slot;
+                throw new Error('Preview waiting, cooling down, or no longer visible');
+            }
+            nextRequest = Math.max(nextRequest, now() + pace);
+        }
         return {
-            stopped,
+            stopped, reserveStart,
             pacingMs: () => sourcePacing,
             blocked: () => blocked() || softPause(),
             softPause: () => !blocked() && softPause(),
@@ -717,71 +760,80 @@ function laosijiPreviewBackground(request, {
                     const browser = image && !allowed(url) && corsEligible(url, provenance);
                     if (!browser && !allowed(url)) throw new Error('Unexpected preview URL');
                     if (++requests > (image ? 1 : 2)) throw new Error('Preview source budget reached');
-                    const start = now();
-                    const slot = Math.max(nextRequest, start);
-                    await laosijiPreviewWait(wait, slot - start, signal);
-                    if (slot > start) sourcePacing += Math.max(0, now() - start);
-                    if (stopped()) throw new Error('Preview waiting, cooling down, or no longer visible');
-                    nextRequest = slot + pace;
-                    let oversized = false, pending;
-                    const binary = image ? {
-                        responseType: 'arraybuffer',
-                        onprogress(event) { if (event.loaded > maxBytes) { oversized = true; pending?.abort?.(); } },
-                    } : {};
-                    let response;
-                    if (browser) {
-                        try { response = await corsRequest(url.href, maxBytes, signal); }
-                        catch (error) {
-                            if (signal?.aborted || !live()) throw error;
-                            corsFailures.add(url.hostname);
-                            return {onDemandOnly:true};
+                    const source = browser ? provenance : url.hostname.replace(/^www\./, '').split('.')[0];
+                    const prior = sourceTails.get(source) || Promise.resolve();
+                    let release;
+                    const done = new Promise(resolve => { release = resolve; });
+                    const tail = prior.then(() => done);
+                    sourceTails.set(source, tail);
+                    await prior;
+                    try {
+                        await reserveStart();
+                        let oversized = false, pending;
+                        const binary = image ? {
+                            responseType: 'arraybuffer',
+                            onprogress(event) { if (event.loaded > maxBytes) { oversized = true; pending?.abort?.(); } },
+                        } : {};
+                        const started = now();
+                        const recoveryDeadline = stoppedUntil;
+                        let response;
+                        if (browser) {
+                            try { response = await corsRequest(url.href, maxBytes, signal); }
+                            catch (error) {
+                                if (signal?.aborted || !live()) throw error;
+                                corsFailures.add(url.hostname);
+                                return {onDemandOnly:true};
+                            }
+                        } else {
+                            pending = request(url.href, { anonymous:true, redirect:'error', timeout:6000, ...binary });
+                            const cancel = () => pending?.abort?.();
+                            if (oversized || signal?.aborted) cancel();
+                            signal?.addEventListener('abort', cancel, {once:true});
+                            try { response = await pending; }
+                            catch (error) {
+                                if (oversized || signal?.aborted || !live()) throw error;
+                                pauseAfterFailure();
+                            } finally { signal?.removeEventListener('abort', cancel); }
                         }
-                    } else {
-                        pending = request(url.href, { anonymous:true, redirect:'error', timeout:6000, ...binary });
-                        const cancel = () => pending?.abort?.();
-                        if (oversized || signal?.aborted) cancel();
-                        signal?.addEventListener('abort', cancel, {once:true});
-                        try { response = await pending; }
-                        catch (error) {
-                            if (oversized || signal?.aborted || !live()) throw error;
-                            pauseAfterFailure();
-                        } finally { signal?.removeEventListener('abort', cancel); }
+                        if (oversized) throw new Error('Preview image too large');
+                        const headers = String(response?.responseHeaders || '');
+                        const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
+                        if (retry || response?.status === 429) stop(retry, 60000);
+                        if ([401, 403].includes(response?.status)
+                            || response?.finalUrl && new URL(response.finalUrl).origin !== url.origin
+                            || !image && /<input[^>]*type=["']?password\b/i.test(response?.responseText || '')) stop('', 300000);
+                        if (signal?.aborted || !live() || blocked()) throw new Error('Preview no longer available');
+                        if (image && (response?.status === 404 || response?.status === 410)) return {gone:true};
+                        // A generic redirect may just be a canonical URL. Don't follow it
+                        // in the background or turn it into an access-denied cooldown.
+                        if (!response?.status || response.status >= 500 || response.status >= 300 && response.status < 400) pauseAfterFailure();
+                        if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
+                        let result = response;
+                        if (image && browser) {
+                            if (response.onDemandOnly || !response.blob?.size || response.blob.size > maxBytes) return {onDemandOnly:true};
+                            result = {blob:response.blob};
+                        } else if (image) {
+                            const mime = headers.match(/^content-type:\s*(image\/(?:jpeg|png|webp|avif))(?:[;\s]|$)/im)?.[1];
+                            const bytes = response.response;
+                            if (!mime || !bytes?.byteLength) throw new Error('Unsupported preview image');
+                            if (bytes.byteLength > maxBytes) return {onDemandOnly:true};
+                            result = { blob: new Blob([bytes], { type: mime }) };
+                        } else if (String(response.responseText || '').length > 2 * 1024 * 1024) throw new Error('Preview not available');
+                        if (recovering && recoveryDeadline === stoppedUntil && started >= recoveryDeadline) {
+                            recovering = false;
+                            stoppedUntil = 0;
+                            saveStop(0);
+                        }
+                        if (++successes >= 4) {
+                            successes = 0;
+                            pace = Math.max(baseline, Math.round(pace * .8));
+                            savePace(pace);
+                        }
+                        return result;
+                    } finally {
+                        release?.();
+                        if (sourceTails.get(source) === tail) sourceTails.delete(source);
                     }
-                    if (oversized) throw new Error('Preview image too large');
-                    const headers = String(response?.responseHeaders || '');
-                    const retry = headers.match(/^retry-after\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
-                    if (retry || response?.status === 429) stop(retry, 60000);
-                    if ([401, 403].includes(response?.status)
-                        || response?.finalUrl && new URL(response.finalUrl).origin !== url.origin
-                        || !image && /<input[^>]*type=["']?password\b/i.test(response?.responseText || '')) stop('', 300000);
-                    if (signal?.aborted || !live()) throw new Error('Preview no longer visible');
-                    if (image && (response?.status === 404 || response?.status === 410)) return {gone:true};
-                    // A generic redirect may just be a canonical URL. Don't follow it
-                    // in the background or turn it into an access-denied cooldown.
-                    if (!response?.status || response.status >= 500 || response.status >= 300 && response.status < 400) pauseAfterFailure();
-                    if (!live() || !response.ok || response.status !== 200) throw new Error('Preview not available');
-                    let result = response;
-                    if (image && browser) {
-                        if (response.onDemandOnly || !response.blob?.size || response.blob.size > maxBytes) return {onDemandOnly:true};
-                        result = {blob:response.blob};
-                    } else if (image) {
-                        const mime = headers.match(/^content-type:\s*(image\/(?:jpeg|png|webp|avif))(?:[;\s]|$)/im)?.[1];
-                        const bytes = response.response;
-                        if (!mime || !bytes?.byteLength) throw new Error('Unsupported preview image');
-                        if (bytes.byteLength > maxBytes) return {onDemandOnly:true};
-                        result = { blob: new Blob([bytes], { type: mime }) };
-                    } else if (String(response.responseText || '').length > 2 * 1024 * 1024) throw new Error('Preview not available');
-                    if (recovering) {
-                        recovering = false;
-                        stoppedUntil = 0;
-                        saveStop(0);
-                    }
-                    if (++successes >= 4) {
-                        successes = 0;
-                        pace = Math.max(baseline, Math.round(pace * .8));
-                        savePace(pace);
-                    }
-                    return result;
                 };
             },
         };

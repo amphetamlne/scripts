@@ -967,7 +967,7 @@ test('驾驶舱滚动缓存当前加后七部大图，前进只补一部；返�
     assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
     get('next').click();
     await new Promise(resolve => setImmediate(resolve));
-    images.at(-1).onload();
+    images.filter(img=>typeof img.onload === 'function').at(-1).onload();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(bytes,codes.slice(0,9));
     assert.equal(get('warm-count').textContent,'大图已缓存 8 / 8');
@@ -1197,7 +1197,7 @@ test('预览方案一次写入且保留窗口、键位、资源排序和未知�
 });
 
 
-test('动态预热等当前图就绪；急翻保留近处，停稳再补至窗口上限', async () => {
+test('动态图未就绪只查下一部地址；急翻保留近处，停稳再补至窗口上限', async () => {
     let now=1000, serial=0;
     const timers=new Map(), images=[], lookups=[], bytes=[];
     const codes=Array.from({length:12},(_,i)=>'FLOW-'+String(i+1).padStart(2,'0'));
@@ -1214,15 +1214,15 @@ test('动态预热等当前图就绪；急翻保留近处，停稳再补至窗�
     page.control('native-cockpit').click();
     const get=name=>page.body.children.at(-1).controls.get(name);
     await flush();
-    assert.deepEqual(lookups,[codes[0]]);
+    assert.deepEqual(lookups,codes.slice(0,2));
     assert.deepEqual(bytes,[codes[0]]);
-    images.at(-1).onload();
+    images.filter(img=>typeof img.onload === 'function').at(-1).onload();
     await flush();
     assert.deepEqual(bytes,codes.slice(0,8));
     now+=100;
     get('next').click();
     await flush();
-    images.at(-1).onload();
+    images.filter(img=>typeof img.onload === 'function').at(-1).onload();
     await flush();
     assert.match(get('warm-count').textContent,/优先准备近处/);
     assert.deepEqual(bytes,codes.slice(0,8));

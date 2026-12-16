@@ -2,7 +2,7 @@
 let laosijiOpenBrowseSettings;
 let laosijiOpenBrowseWorkbench;
 
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, attachCardTools, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, attachCardTools, resolvePreview, warmPreview, preloadPreview, displayPreview, prunePreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
@@ -1881,7 +1881,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         hideCoverPreview();
         clearFeedbackNotice();
         cockpit ||= laosijiRecommendationCockpit({
-            model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, writeFeedback,
+            model, list, readCard, resolvePreview, warmPreview, preloadPreview, displayPreview, prunePreview, cachedPreview, openDetail, writeFeedback,
             onClose: scheduleRefresh,
             boardLinks: () => model.browseOptions().nativeEntry ? discovery?.boardLinks || [] : [],
             boardNext: () => model.browseOptions().nativeEntry ? discovery?.boardNext || '' : '',

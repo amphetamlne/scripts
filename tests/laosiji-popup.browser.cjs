@@ -164,13 +164,27 @@ async function run(browser) {
         });
         else if (bufferEnabled) await page.evaluate(mode => {
             window.fixtureBufferedBytes = [];
-            deps.preloadPreview = async (url, live) => {
+            window.fixturePreviewLookups = [];
+            deps.preloadPreview = async (url, live, focused) => {
                 if (!live() || mode === 'native-fallback' || mode === 'native-no-address') return {};
                 window.fixtureBufferedBytes.push(url);
+                if (focused && ['delay-preview','demand-preview'].includes(mode) && window.fixtureBufferedBytes.length === 1) {
+                    await new Promise(resolve=>{ window.fixtureReleaseImage=resolve; });
+                    if (!live()) return {};
+                    if (mode === 'demand-preview') return {onDemandOnly:true};
+                }
                 const png = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
                 return {blob:new Blob([Uint8Array.from(png, c=>c.charCodeAt(0))], {type:'image/png'}), pacingMs:120};
             };
-            deps.warmPreview = async code => {
+            if (mode === 'demand-preview') deps.displayPreview = async (display,live) => {
+                if (live()) await display(new AbortController().signal);
+                return {};
+            };
+            deps.warmPreview = async (code,_live,focused) => {
+                window.fixturePreviewLookups.push({code,focused});
+                if (mode === 'demand-preview' && focused && window.fixturePreviewLookups.length === 1) {
+                    return {url:location.origin+'/sheet.svg',source:'javfree'};
+                }
                 if (mode === 'miss-then-warm' && code === 'TEST-01') return {};
                 if (mode !== 'native-no-address') return {url:'https://fixture.invalid/buffer/' + (mode === 'shared-preview' && ['TEST-091','TEST-092'].includes(code) ? 'shared' : code) + '.png',
                     source:code === 'TEST-093' ? 'https://unverified.example/private' : code === 'TEST-02' ? 'projectjav' : 'javfree', pacingMs:40};
@@ -1260,6 +1274,38 @@ async function run(browser) {
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-03/);
     assert.equal(await page.evaluate(()=>fixtureBufferedBytes.length),2);
     await cockpit.locator('[data-cockpit="close"]').click();
+    // Both user entry points locate the next address during a delayed foreground transfer,
+    // download it after the current image settles, and reuse the actual decoded PNG on switch.
+    const previewEntry = origin + '/search?q=preview-entry';
+    documents.set(previewEntry,chartCards(1,2,3));
+    for (const mode of ['delay-preview','demand-preview']) {
+        await page.goto(previewEntry);
+        await hydrate([['laosijiRecommendations.settings.v1',{enabled:true,epoch:'preview-entry',
+            browse:{preheat:true,autoCategories:false,continuous:false}}]],mode);
+        const requestsBeforeOpening=requests.length;
+        assert.equal(await page.evaluate(()=>fixturePreviewLookups.length),0);
+        const entry = mode === 'delay-preview' ? page.locator('[data-rec="cockpit"]')
+            : page.locator('.movie-list .item[data-code="TEST-01"] .laosiji-cockpit-start');
+        await entry.click();
+        await page.waitForFunction(()=>fixturePreviewLookups.length===2 && typeof fixtureReleaseImage==='function');
+        const initial = await page.evaluate(()=>({
+            reads:fixturePreviewLookups.map(x=>x.focused), downloads:fixtureBufferedBytes.length,
+        }));
+        assert.deepEqual(initial, {reads:[true,false],downloads:1});
+        await page.evaluate(()=>fixtureReleaseImage());
+        await warmCount.filter({hasText:'邻近大图已解码'}).waitFor();
+        const nextCode = await page.evaluate(()=>fixturePreviewLookups[1].code);
+        const matches = () => page.evaluate(code=>fixtureBufferedBytes.filter(url=>url.endsWith('/'+code+'.png')).length,nextCode);
+        assert.equal(await matches(),1);
+        const beforeSwitch=requests.length;
+        await cockpit.locator('[data-cockpit="next"]').click();
+        assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(),new RegExp('^'+nextCode));
+        assert.equal(await cockpit.locator('img.rec-cockpit-sheet').evaluate(img=>img.complete && img.naturalWidth===1),true);
+        assert.equal(await matches(),1);
+        assert.equal(requests.length,beforeSwitch);
+        assert.equal(beforeSwitch-requestsBeforeOpening,mode==='demand-preview'?1:0);
+        await cockpit.locator('[data-cockpit="close"]').click();
+    }
     // Open the same workbench entry on a male actor detail route, with no movie grid.
     const actorIndex = origin+'/actors/m4';
     documents.set(actorIndex, '<main><h1 class="actor-section-name">Cedar</h1><span class="symbol male"></span>'

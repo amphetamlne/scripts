@@ -523,3 +523,107 @@ test('only an explicitly excluded dead URL is skipped across positive caches and
     assert.equal((await get.retry('A-1',()=>true,old)).url,fresh);
     assert.deepEqual(calls,[['first',old],['second',old]]);
 });
+
+
+test('cockpit uses two slots across different sources, with current work and same-source limits', async () => {
+    const roots = ['https://javfree.me/', 'https://projectjav.com/'];
+    const sources = [];
+    const wire = [];
+    const release = new Map();
+    let live = 0, peak = 0;
+    const wait = async () => {};
+    const background = laosijiPreviewBackground(async (url, opts) => {
+        assert.equal(opts.anonymous, true);
+        wire.push(url);
+        peak = Math.max(peak, ++live);
+        const status = await new Promise(resolve => release.set(url,resolve));
+        live--;
+        return {status,ok:status===200,finalUrl:url,responseHeaders: status === 429 ? 'Retry-After: 90' : ''};
+    }, {wait, now:()=>1000, loadStop:()=>0,saveStop(){},loadPace:()=>0,savePace(){}});
+    const get = laosijiPreviewLoader({
+        read:async ()=>null, write:async ()=>{}, sessionRead:()=>'',sessionWrite(){}, wait,
+        sources:()=>roots, makeBackground:background,
+        async load(source,code,request) {
+            sources.push([source,code]);
+            try { await request(source+code); return source+code+'.jpg'; }
+            catch { return ''; }
+        },
+    });
+    const current = get.cockpit('A',()=>true,true);
+    const neighbor = get.cockpit('B',()=>true,false);
+    const later = get.cockpit('C',()=>true,false);
+    const focused = get.cockpit('D',()=>true,true);
+    await tick();
+    assert.deepEqual(wire,[roots[0]+'A',roots[1]+'B']);
+    assert.equal(peak,2);
+    release.get(roots[0]+'A')(200);
+    await current;
+    await tick();
+    assert.deepEqual(wire,[roots[0]+'A',roots[1]+'B',roots[0]+'D']);
+    release.get(roots[0]+'D')(429);
+    assert.equal((await focused).blocked,true);
+    release.get(roots[1]+'B')(200);
+    assert.equal((await neighbor).url,'');
+    assert.equal((await later).blocked,true);
+    assert.equal(wire.length,3);
+    assert.equal(peak,2);
+
+    const sharedWire = [];
+    const sharedRelease = new Map();
+    const same = laosijiPreviewBackground(async url => {
+        sharedWire.push(url);
+        await new Promise(resolve=>sharedRelease.set(url,resolve));
+        return {status:200,ok:true,finalUrl:url};
+    },{wait, now:()=>1000, loadStop:()=>0,loadPace:()=>0});
+    const first = same(()=>true).forSource()(roots[0]+'first');
+    const secondUrl = 'https://www.javfree.me/second';
+    const second = same(()=>true).forSource()(secondUrl);
+    await tick();
+    assert.deepEqual(sharedWire,[roots[0]+'first']);
+    sharedRelease.get(roots[0]+'first')();
+    await first;
+    await tick();
+    assert.deepEqual(sharedWire,[roots[0]+'first',secondUrl]);
+    sharedRelease.get(secondUrl)();
+    await second;
+});
+
+
+test('request start reservations and recovery deadlines are monotonic across two sources', async () => {
+    for (const lateStatus of [200,429]) {
+        let clock = 10000, saved = 0;
+        const releases = new Map(), pacing = [], wire = [];
+        const bg = laosijiPreviewBackground(async url => {
+            wire.push([url,clock]);
+            return new Promise(resolve=>releases.set(url,(status,retry)=>resolve({
+                status,ok:status===200,finalUrl:url,responseHeaders:retry ? 'Retry-After: '+retry : '',
+            })));
+        },{now:()=>clock, wait:async ms=>{
+            if (ms) await new Promise(resolve=>pacing.push([ms,resolve]));
+        },loadStop:()=>0,saveStop:value=>saved=value,loadPace:()=>0});
+        const a='https://javfree.me/a', b='https://projectjav.com/b';
+        const older=bg(()=>true).forSource()(a).catch(()=>null);
+        const newer=bg(()=>true).forSource()(b).catch(()=>null);
+        await tick();
+        assert.deepEqual(wire,[[a,10000]]);
+        assert.equal(pacing.length,1);
+        assert.equal(pacing[0][0],1200);
+        clock=11200;
+        pacing.shift()[1]();
+        await tick();
+        assert.deepEqual(wire,[[a,10000],[b,11200]]);
+        releases.get(b)(429,30);
+        await newer;
+        assert.equal(saved,41200);
+        releases.get(a)(lateStatus,lateStatus===429 ? 1 : 0);
+        await older;
+        assert.equal(saved,41200);
+        await assert.rejects(bg(()=>true).forSource()(b),/cooling down/);
+        clock=41201;
+        const recovery=bg(()=>true).forSource()(b);
+        await tick();
+        releases.get(b)(200);
+        assert.equal((await recovery).status,200);
+        assert.equal(saved,0);
+    }
+});
