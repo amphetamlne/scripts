@@ -36,6 +36,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         <style>
             #laosiji-recommendations {margin:0 0 1rem;padding:.25rem 0 0}
             #laosiji-recommendations summary {cursor:pointer;font-weight:600}
+            #laosiji-recommendations [data-rec="summary-saved"] {margin-inline-start:.55rem;vertical-align:middle}
+            #laosiji-recommendations [data-rec="summary-saved"][hidden] {display:none!important}
             .laosiji-browse-settings {width:min(480px,calc(100% - 24px));max-height:84vh;overflow:auto;
                 color:#eef3fa;background:#191f28;border:1px solid #687583;border-radius:8px;padding:14px}
             .laosiji-browse-settings::backdrop {background:#0009}
@@ -168,7 +170,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             }
             ${tagStyles}
         </style>
-        ${home ? `<summary>${homepage ? '浏览工作台' : '本页推荐与待看'}<small data-rec="summary-saved"></small></summary>` : '<strong>相似作品与待看</strong>'}
+        ${home ? `<summary>${homepage ? '浏览工作台' : '本页推荐与待看'}<button type="button" class="button is-small laosiji-rec-action" data-rec="summary-saved" hidden>待看</button></summary>` : '<strong>相似作品与待看</strong>'}
         <div class="laosiji-workbench-tabs">
             <button type="button" class="button is-small laosiji-rec-action" data-rec="recommended" aria-pressed="true">推荐</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="saved" aria-pressed="false">待看</button>
@@ -246,7 +248,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     filters.append(filterStatus);
     const networkSeen = new Set();
     let view = 'recommended';
-    let pendingQueue = [];
     const boardIntentKey = 'laosijiCockpitBoardIntent.v1';
     let autoBoardEntry;
     const pendingResumeKey = 'laosijiRecommendations.pendingResume.v1';
@@ -274,7 +275,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     quickUndo.type = 'button';
     quickUndo.className = 'button is-small';
     quickUndo.textContent = '撤销';
-    feedbackNotice.append(feedbackText, quickUndo);
+    const quickViewSaved = document.createElement('button');
+    quickViewSaved.type = 'button';
+    quickViewSaved.className = 'button is-small';
+    quickViewSaved.textContent = '查看待看';
+    quickViewSaved.hidden = true;
+    quickViewSaved.onclick = () => { clearFeedbackNotice(); laosijiOpenBrowseWorkbench?.(); };
+    feedbackNotice.append(feedbackText, quickViewSaved, quickUndo);
     quickUndo.onclick = () => undoFeedback();
     let tagsChanged = false;
     let exposed = new Set();
@@ -325,6 +332,45 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
     const library = () => resource.getState('javdb');
     const isBlocked = work => Boolean(work && resource.isWorkBlacklisted(work, library()));
+
+    function isPendingCode(code, epoch) {
+        const read = type => GM_getValue(model.dataKey(epoch, type, code), null);
+        const saved = read('saved'), watch = read('watch'), feedback = read('feedback');
+        return model.pendingSaved({saved: saved ? [saved] : [], watch: watch ? [watch] : [],
+            feedback: feedback ? [feedback] : []}).some(item => item.code === code);
+    }
+
+    function filterPending(order) {
+        const {enabled, epoch} = model.config();
+        if (!enabled) return [];
+        const state = library();
+        return order.filter(work => work.url && !resource.isWorkBlacklisted(work, state) && isPendingCode(work.code, epoch));
+    }
+
+    function readPendingOrder() {
+        const {enabled, epoch} = model.config();
+        if (!enabled) return [];
+        const state = library();
+        const prefix = model.dataKey(epoch, 'saved', '');
+        const oldPrefix = model.dataKey(epoch, 'feedback', '');
+        const codes = new Set();
+        for (const key of GM_listValues()) {
+            if (key.startsWith(prefix)) codes.add(key.slice(prefix.length));
+            // Older installs may still have saves in the feedback group.
+            else if (key.startsWith(oldPrefix) && GM_getValue(key, null)?.action === 'save') codes.add(key.slice(oldPrefix.length));
+        }
+        const order = [];
+        for (const code of codes) {
+            if (!isPendingCode(code, epoch)) continue;
+            const work = GM_getValue(model.dataKey(epoch, 'work', code), null);
+            if (work?.url && !resource.isWorkBlacklisted(work, state)) {
+                const saved = GM_getValue(model.dataKey(epoch, 'saved', code), null)
+                    || GM_getValue(model.dataKey(epoch, 'feedback', code), null);
+                order.push({work, at: saved?.updatedAt || 0});
+            }
+        }
+        return order.sort((a,b) => b.at - a.at).map(item => item.work);
+    }
 
     function workUrl(value, base) {
         const href = model.absoluteUrl(value, base);
@@ -653,7 +699,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         feedbackNotice.hidden = true;
     }
 
-    function offerUndo(message) {
+    function offerUndo(message, showWatchlist = false) {
+        quickViewSaved.hidden = !showWatchlist;
         if (!feedbackNotice.isConnected) document.body.append(feedbackNotice);
         feedbackText.textContent = message;
         quickUndo.hidden = false;
@@ -707,7 +754,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (view === 'recommended') stable = true;
         render();
         if (!inCockpit) offerUndo(action === 'save' ? '已加入待看' : action === null ? '已移出待看'
-            : action === 'more' ? '已记录多推类似' : action === 'dismiss' ? '已标记这部不感兴趣' : '已标记已看');
+            : action === 'more' ? '已记录多推类似' : action === 'dismiss' ? '已标记这部不感兴趣' : '已标记已看', action === 'save');
         return true;
     }
 
@@ -1045,9 +1092,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             if (!model.config().enabled || button.hidden) return;
             const pool = kind === 'native' ? ordinarySequence : [...cards.children].map(node =>
                 [node, node._laosijiRecommendation]).filter(([, item]) => item);
-            const order = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
+            const candidates = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
+            const order = kind === 'saved' ? readPendingOrder() : candidates;
             const current = order.findIndex(item => item.code === work.code);
-            if (current < 0) return;
+            if (current < 0) {
+                if (kind === 'saved') {
+                    render();
+                    get('status').textContent = '这部作品已不在待看中。';
+                    get('saved').focus({preventScroll:true});
+                }
+                return;
+            }
             const top = card.getBoundingClientRect?.().top;
             const y = window.scrollY;
             const identity = location.pathname + location.search;
@@ -1268,11 +1323,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         get('saved').setAttribute('aria-pressed', String(view === 'saved'));
         get('refresh').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled || view === 'saved';
         get('resume').hidden = get('empty-next').hidden = get('native-cockpit').hidden = true;
-        pendingQueue = [];
         get('discover').textContent = dedicated ? '收起扩展推荐' : '展开更多推荐';
         get('discover').href = dedicated ? '#' : '#laosiji-recommendations';
         get('saved').textContent = '待看';
-        if (home) get('summary-saved').textContent = '';
+        if (home) get('summary-saved').hidden = !enabled;
         get('reset').hidden = !enabled && !GM_listValues().some(key => key.startsWith(model.dataPrefix));
         get('undo').hidden = !enabled || lastFeedback?.epoch !== epoch;
         get('apply-tags').hidden = !enabled || !tagsChanged || view !== 'recommended';
@@ -1342,7 +1396,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const pendingSaved = model.pendingSaved(data);
         const savedCodes = new Set(pendingSaved.map(item => item.code));
         get('saved').textContent = '待看' + (savedCodes.size ? ' (' + savedCodes.size + ')' : '');
-        if (home && savedCodes.size) get('summary-saved').textContent = ' · 待看 ' + savedCodes.size;
+        if (home) get('summary-saved').textContent = savedCodes.size ? '待看 ' + savedCodes.size : '待看';
         const feedbackByCode = new Map(data.feedback.map(item => [item.code, item.action]));
         const preferences = model.tagPreferences(data.tag);
         syncLoadedResults(home ? entries : [], savedCodes, true, works);
@@ -1385,7 +1439,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (view === 'saved') {
             displayed = pendingSaved.sort((a, b) => b.updatedAt - a.updatedAt)
                 .map(item => works.get(item.code)).filter(work => work?.url && !isBlocked(work));
-            pendingQueue = displayed;
             resumeCode = pendingResume() || resumeCode;
             get('resume').hidden = !displayed.length;
             get('resume').textContent = displayed.some(work => work.code === resumeCode) ? '继续待看' : '开始看待看';
@@ -1584,7 +1637,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             recommendationNext: () => home && resultFilter === 'all' && list()
                 ? laosijiJavdbNextPage(document, location.href) : '',
             onBoardLink: setBoardIntent,
+            filterPending,
             onPendingPosition(code) {
+                const {enabled, epoch} = model.config();
+                if (!enabled || code && !isPendingCode(code, epoch)) return;
                 resumeCode = code;
                 try {
                     if (pendingResume() !== code) {
@@ -1826,10 +1882,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     laosijiOpenBrowseWorkbench = () => {
         if (!shelf.isConnected) return false;
         if (home) shelf.open = true;
-        if (model.config().enabled) switchView('saved'); else render();
+        if (model.config().enabled && view !== 'saved') switchView('saved'); else render();
         shelf.scrollIntoView?.({block:'start'});
         (model.config().enabled ? get('saved') : get('browse-settings')).focus({preventScroll:true});
         return true;
+    };
+    if (home) get('summary-saved').onclick = event => {
+        event.preventDefault();
+        event.stopPropagation();
+        laosijiOpenBrowseWorkbench();
     };
     get('browse-settings').onclick = () => laosijiOpenBrowseSettings();
     get('library').onclick = () => resource.open?.('works');
@@ -1853,11 +1914,12 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     get('recommended').onclick = () => switchView('recommended');
     get('saved').onclick = () => switchView('saved');
     get('resume').onclick = () => {
-        if (!pendingQueue.length) return;
+        const order = readPendingOrder();
+        if (!order.length) { render(); get('saved').focus({preventScroll:true}); return; }
         const trigger = get('resume');
-        const index = pendingQueue.findIndex(work => work.code === (pendingResume() || resumeCode));
+        const index = order.findIndex(work => work.code === (pendingResume() || resumeCode));
         const current = Math.max(0, index);
-        launchCockpit({ order: pendingQueue, current, pending: true, resume: index >= 0, title: '我的待看',
+        launchCockpit({ order, current, pending: true, resume: index >= 0, title: '我的待看',
             restore() { (trigger.hidden ? get('saved') : trigger).focus({ preventScroll: true }); } });
     };
     get('scope').onclick = () => { pageOnly = !pageOnly; excludedBatch.clear(); refreshSelection(); };

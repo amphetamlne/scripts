@@ -1,4 +1,4 @@
-function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, getCardStills, cleanCardReads, cachedCardStills, writeFeedback, undoFeedback, feedbackTicket, onPendingPosition, onVisible, onClose, candidates, getContext }) {
+function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, warmPreview, preloadPreview, prunePreview, cachedPreview, openDetail, openTools, shortcutGroups, boardLinks, boardNext, recommendationNext, onBoardLink, decorateCard, readCardTags, getCardStills, cleanCardReads, cachedCardStills, writeFeedback, undoFeedback, feedbackTicket, filterPending, onPendingPosition, onVisible, onClose, candidates, getContext }) {
     const root = document.createElement('div');
     root.id = 'laosiji-recommendation-cockpit';
     root.hidden = true;
@@ -684,6 +684,8 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             ? visibleWindow().slice(0, 3) : visibleWindow();
     }
     function preheatIncludes(code) {
+        const work = anchorSession?.pending && history.find(item => item.code === code);
+        if (work && filterPending && !filterPending([work]).length) return false;
         return windowIncludes(code) && model.browseOptions().preheat
             && (mode !== 'preview' || mediaReady) && warmingWindow().some(work => work.code === code);
     }
@@ -786,7 +788,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         fillingWindow = true;
         try {
             for (;;) {
-                const work = warmingWindow().find(item => item.code !== current?.code && !windowDone.has(item.code));
+                const window = warmingWindow();
+                const ahead = anchorSession?.pending && filterPending ? filterPending(window) : window;
+                const work = ahead.find(item => item.code !== current?.code && !windowDone.has(item.code));
                 if (!work || !preheatIncludes(work.code)) break;
                 windowDone.add(work.code);
                 const result = await primePreview(work.code);
@@ -1354,7 +1358,25 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         autoAt = current?.code || '∅';
         refillRecommendations();
     }
+    function navigatePending(direction, enterAt = 'start') {
+        const eligible = new Set(filterPending(history).map(work => work.code));
+        let target;
+        for (let i = cursor + direction; i >= 0 && i < history.length; i += direction) {
+            if (eligible.has(history[i].code)) { target = history[i]; break; }
+        }
+        // Keep the visible work until deliberate navigation, without restoring its eligibility.
+        history.splice(0, history.length, ...history.filter(work => eligible.has(work.code) || (!target && work === current && eligible.size)));
+        if (!target && history.length) {
+            cursor = history.indexOf(current);
+            updateNavigation();
+            return;
+        }
+        cursor = target ? history.indexOf(target) : -1;
+        show(target, {enterAt});
+    }
+
     function next() {
+        if (anchorSession?.pending && filterPending) { navigatePending(1); return; }
         if (cursor + 1 < history.length) {
             wantNext = null;
             show(history[++cursor]);
@@ -1417,7 +1439,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (Date.now() < retryAt) { showCooldown(); return; }
         show(current, { retry: true });
     };
-    get('previous').onclick = () => { wantNext = null; if (cursor > 0) show(history[--cursor]); };
+    get('previous').onclick = () => {
+        wantNext = null;
+        if (anchorSession?.pending && filterPending) { navigatePending(-1); return; }
+        if (cursor > 0) show(history[--cursor]);
+    };
     get('boards').onclick = () => {
         if (context?.pageOnly || boardBusy) return;
         get('boards').disabled = true;
@@ -1462,9 +1488,14 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     };
     function leavePendingQueue(message) {
         const removed = { work: current, index: cursor };
-        history.splice(cursor, 1);
+        if (filterPending) {
+            const before = filterPending(history.slice(0, cursor));
+            const after = filterPending(history.slice(cursor + 1));
+            removed.index = before.length;
+            history.splice(0, history.length, ...before, ...after);
+        } else history.splice(cursor, 1);
         // At the end, return to the previous pending work, never the removed one.
-        cursor = Math.min(cursor, history.length - 1);
+        cursor = Math.min(removed.index, history.length - 1);
         show(history[cursor]);
         notify(message, removed);
         (get('undo').hidden ? get('close') : get('undo')).focus({ preventScroll:true });
@@ -1568,6 +1599,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (sheetEdge.distance < 90) return;
         lastSheetTurn = now;
         sheetEdge = null;
+        if (anchorSession?.pending && filterPending) {
+            navigatePending(direction, direction < 0 ? 'end' : 'start');
+            return;
+        }
         if (!history[next]) { refillRecommendations(true); return; }
         wantNext = null;
         cursor = next;

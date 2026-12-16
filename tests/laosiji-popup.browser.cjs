@@ -1100,6 +1100,64 @@ async function run(browser) {
     assert.equal(requests.filter(url=>url===blankDetail || url===normalDetail).length,beforeLateDetails);
     await page.keyboard.press('Escape');
     await page.locator('.jav-dialog-open-frame').waitFor({state:'detached'});
+    // Same-origin storage models userscript state shared by two independent tabs.
+    // No value listener or repaint is needed for action-time reconciliation.
+    const peer = await context.newPage();
+    const pendingTest = origin + '/search?q=pending-two-tabs';
+    documents.set(pendingTest, chartCards(1,2,3));
+    const sharedStore = () => {
+        const prefix = 'fixture-cross-tab:';
+        window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(prefix+key) ?? 'null') ?? fallback;
+        window.GM_setValue = (key, value) => localStorage.setItem(prefix+key, JSON.stringify(value));
+        window.GM_listValues = () => Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>k.slice(prefix.length));
+        window.GM_deleteValue = key => localStorage.removeItem(prefix+key);
+    };
+    await page.goto(pendingTest);
+    await peer.goto(pendingTest);
+    await page.evaluate(services);
+    await peer.evaluate(services);
+    await page.evaluate(sharedStore);
+    await peer.evaluate(sharedStore);
+    const pfx = 'laosijiRecommendations.data.v1.test.';
+    const bookmark = 'laosijiRecommendations.pendingResume.v1';
+    await page.evaluate(({pfx,bookmark})=>{
+        GM_setValue('laosijiRecommendations.settings.v1',{enabled:true,epoch:'test',browse:{autoCategories:false}});
+        for (let i=1;i<=3;i++) {
+            const code='TEST-0'+i;
+            GM_setValue(pfx+'work.'+code,{code,url:location.origin+'/v/item'+i,updatedAt:i});
+            GM_setValue(pfx+'saved.'+code,{code,saved:true,updatedAt:50-i});
+        }
+        GM_setValue(bookmark,'TEST-02');
+    },{pfx,bookmark});
+    await page.evaluate(app + '\nlaosijiJavdbRecommendations(deps);');
+    const bench=page.locator('#laosiji-recommendations');
+    const summarySaved=bench.locator('[data-rec="summary-saved"]');
+    await bench.evaluate(node=>{node.open=false;});
+    assert.equal(await summarySaved.textContent(),'待看 3');
+    await summarySaved.click();
+    assert.equal(await bench.locator('[data-rec="saved"]').getAttribute('aria-pressed'),'true');
+    await peer.evaluate(k=>GM_setValue(k,{code:'TEST-02',action:'watched',updatedAt:100}),pfx+'watch.TEST-02');
+    await page.evaluate(()=>{window.previewIntents=[];document.querySelector('[data-rec="resume"]').click();});
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(),/^TEST-01/);
+    assert.equal(await page.evaluate(k=>GM_getValue(k),bookmark),'TEST-01');
+    assert.equal(await page.evaluate(()=>window.previewIntents.includes('TEST-02')),false);
+    await peer.evaluate(k=>GM_setValue(k,{code:'TEST-01',saved:false,updatedAt:110}),pfx+'saved.TEST-01');
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(),/^TEST-01/);
+    await cockpit.locator('[data-cockpit="next"]').click();
+    assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(),/^TEST-03/);
+    assert.equal(await cockpit.locator('[data-cockpit="previous"]').isDisabled(),true);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    // A stale explicit selection must not open a different work.
+    await peer.evaluate(k=>GM_setValue(k,{code:'TEST-03',saved:false,updatedAt:120}),pfx+'saved.TEST-03');
+    const stale = bench.locator('.laosiji-rec-card[data-code="TEST-03"] .laosiji-cockpit-start');
+    await stale.evaluate(node=>node.click());
+    assert.equal(await cockpit.isVisible(),false);
+    assert.match(await bench.locator('[data-rec="status"]').textContent(),/已不在待看/);
+    // Save from the list and jump directly back to the watchlist.
+    await ordinary.locator('.laosiji-feedback-actions button').first().click();
+    await page.getByRole('button',{name:'查看待看',exact:true}).click();
+    assert.equal(await summarySaved.textContent(),'待看 1');
+    await peer.close();
     assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
