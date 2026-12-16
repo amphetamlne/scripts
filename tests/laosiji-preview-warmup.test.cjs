@@ -499,3 +499,27 @@ test('cold lookup/image diagnostics separate task queue and deliberate pacing wi
     assert.deepEqual(order,[[source+'search',1000],[source+'detail',2200],[source+'preview.jpg',3400]]);
     assert.equal((await get('NEW-101')).pacingMs,undefined,'persistent addresses do not keep prior timings');
 });
+
+test('only an explicitly excluded dead URL is skipped across positive caches and guarded providers', async () => {
+    const old = 'https://fixture.invalid/old.jpg', fresh = 'https://fixture.invalid/new.jpg';
+    let stopped = false;
+    const calls = [];
+    const cache = new Map([['thumb_preview_v1_A-1',{cachedAt:Date.now(),value:{url:old,source:'first'}}]]);
+    const get = laosijiPreviewLoader({
+        read: async key=>cache.get(key), write:async (key,value)=>cache.set(key,{value,cachedAt:Date.now()}),
+        sessionRead:()=>old, sessionWrite(){}, sources:()=>['first','second'], wait:async()=>{},
+        makeBackground:()=>({stopped:()=>stopped,blocked:()=>stopped,forSource:()=>async()=>({gone:true})}),
+        load:async (source,_code,_request,excluded)=>{
+            calls.push([source,excluded]); return source==='first'?old:fresh;
+        },
+    });
+    assert.equal((await get('A-1')).url,old);
+    assert.equal((await get.image(old,()=>true,true)).gone,true);
+    assert.deepEqual(calls,[]);
+    stopped=true;
+    assert.equal((await get.retry('A-1',()=>true,old)).blocked,true);
+    assert.deepEqual(calls,[]);
+    stopped=false;
+    assert.equal((await get.retry('A-1',()=>true,old)).url,fresh);
+    assert.deepEqual(calls,[['first',old],['second',old]]);
+});

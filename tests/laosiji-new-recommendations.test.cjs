@@ -882,13 +882,18 @@ test('驾驶舱移出待看立即更新当前队列，不标记已看，支持�
     assert.equal(get('next').disabled, true);
 });
 
-test('重置推荐保留待看、作品资料和待看对应的已看；失败时完整保留旧数据', () => {
+test('清除浏览学习保留主动标记与资料；失败时保留旧数据', () => {
     const code = 'KEEP-1';
     const prefix = 'laosijiRecommendations.data.v1.test.';
     const seed = [
         [prefix+'saved.'+code,{code,saved:true,updatedAt:10}],
         [prefix+'watch.'+code,{code,action:'watched',updatedAt:12}],
         [prefix+'tag.sample',{code:'sample',label:'Sample',updatedAt:20}],
+        [prefix+'review.KEEP-1',{code:'KEEP-1',stars:5,updatedAt:21}],
+        [prefix+'feedback.KEEP-2',{code:'KEEP-2',action:'more',updatedAt:22}],
+        [prefix+'saved.KEEP-3',{code:'KEEP-3',saved:false,updatedAt:23}],
+        [prefix+'event.fixture.KEEP-1',{code:'KEEP-1',watch:67,updatedAt:Date.now()}],
+
     ];
     const page = rankingPage([code], {seed,confirm:true});
     const original = page.state.GM_setValue;
@@ -902,8 +907,12 @@ test('重置推荐保留待看、作品资料和待看对应的已看；失败�
     const epoch = page.model.config().epoch;
     const groups = page.model.collectData(epoch);
     assert.notEqual(epoch, 'test');
-    assert.equal(groups.tag.length, 0);
-    assert.equal(groups.saved.length, 1);
+    assert.equal(groups.tag.length, 1);
+    assert.equal(groups.saved.length, 2);
+    assert.equal(groups.saved.find(x=>x.code==='KEEP-3').saved,false);
+    assert.equal(groups.review[0].stars,5);
+    assert.equal(groups.feedback[0].action,'more');
+    assert.equal(groups.event.length,0);
     assert.equal(groups.work[0].code, code);
     assert.equal(groups.watch[0].code, code);
     assert.equal(page.model.pendingSaved(groups).length, 0);
@@ -1222,5 +1231,34 @@ test('动态预热等当前图就绪；急翻保留近处，停稳再补至窗�
     await flush();
     assert.doesNotMatch(get('warm-count').textContent,/优先准备近处/);
     assert.deepEqual(bytes,codes.slice(0,9));
+    get('close').click();
+});
+
+test('驾驶舱确认旧大图失效后，手动重试排除已知坏地址并显示新图', async () => {
+    const old = 'https://example.invalid/old.png', next = 'https://example.invalid/new.png';
+    const reads = [], bytes = [], images = [];
+    const page = rankingPage(['OLD-1'], {
+        cachedPreview: () => old,
+        onCreate(tag,img) { if (tag === 'img') images.push(img); },
+        warmPreview: async (_code,_live,_priority,retry,exclude) => {
+            reads.push([retry,exclude]); return {url:exclude === old ? next : old};
+        },
+        preloadPreview: async url => {
+            bytes.push(url);
+            return url === old ? {gone:true} : {blob:new Blob(['fixture'],{type:'image/png'})};
+        },
+    });
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    const get = name => page.body.children.at(-1).controls.get(name);
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    await flush();
+    assert.equal(get('retry').hidden,false);
+    assert.deepEqual(bytes,[old]);
+    get('retry').click();
+    await flush();
+    assert.deepEqual(reads.at(-1),[true,old]);
+    assert.deepEqual(bytes,[old,next]);
+    images.find(img=>String(img.src).startsWith('blob:')).onload();
+    assert.equal(get('picture').dataset.kind,'sheet');
     get('close').click();
 });

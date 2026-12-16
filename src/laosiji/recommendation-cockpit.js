@@ -648,9 +648,10 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (seconds >= 3) model.record(current.code, entry => { entry.preview = Math.max(entry.preview || 0, Math.min(20, seconds)); });
     }
 
-    function primePreview(code, foreground, retry = false) {
+    const failedPreviewUrls = new Map();
+    function primePreview(code, foreground, retry = false, exclude = '') {
         const existing = warmResults.get(code);
-        if (existing?.result?.url) return Promise.resolve({url:existing.result.url,source:existing.result.source});
+        if (existing?.result?.url && existing.result.url !== exclude) return Promise.resolve({url:existing.result.url,source:existing.result.source});
         if (existing && !foreground && !existing.foreground) return existing.task;
         const stillAhead = () => preloadPreview ? preheatIncludes(code) : !root.hidden && !document.hidden && model.config().enabled
             && model.browseOptions().preheat && history.slice(cursor,cursor + 6).some(work => work.code === code);
@@ -658,7 +659,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const live = foreground
             ? () => foreground() && !document.hidden && model.config().enabled
             : stillAhead;
-        const task = Promise.resolve(warmPreview(code, live, !!foreground, retry)).then(result => {
+        const task = Promise.resolve(warmPreview(code, live, !!foreground, retry, exclude)).then(result => {
             record.result = result;
             // Access limits are enforced centrally. Don't pin a failed local warmup promise forever.
             if (!result?.url && warmResults.get(code) === record) warmResults.delete(code);
@@ -768,7 +769,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 url: result?.blob ? reusableBuffer(url, entry) || URL.createObjectURL(result.blob) : '',
                 blocked: result?.blocked,
                 retryAt: result?.retryAt, softPause: result?.softPause,
-                onDemandOnly: result?.onDemandOnly, queueMs:result?.queueMs, pacingMs:result?.pacingMs,
+                onDemandOnly: result?.onDemandOnly, gone:result?.gone, queueMs:result?.queueMs, pacingMs:result?.pacingMs,
             };
             syncWarmCount();
             return entry.result;
@@ -847,6 +848,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 showCooldown();
                 get('retry').hidden = false;
                 return;
+            }
+            if (cached?.gone) {
+                failedPreviewUrls.delete(work.code);
+                failedPreviewUrls.set(work.code, url);
+                if (failedPreviewUrls.size > 32) failedPreviewUrls.delete(failedPreviewUrls.keys().next().value);
             }
             if (preloadPreview && !cached?.url && !cached?.onDemandOnly) {
                 // A binary-cache miss is not an access grant. If the preview can't be shown,
@@ -1148,7 +1154,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             return;
         }
         const recentUrl = model.absoluteUrl(cachedPreview?.(work.code));
-        const sheet = model.absoluteUrl(existing?.at > Date.now() - 12 * 3600000 && existing.url || recentUrl);
+        const excluded = retry ? failedPreviewUrls.get(work.code) : '';
+        const sheet = [existing?.at > Date.now() - 12 * 3600000 ? model.absoluteUrl(existing.url) : '', recentUrl]
+            .find(url => url && url !== excluded) || '';
         if (warmPreview) {
             if (sheet) {
                 if (timing) { timing.path = '复用已找到的地址'; showTiming(); }
@@ -1163,7 +1171,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                     }
                 });
             } else {
-                const foreground = primePreview(work.code, () => alive() && mode === 'preview', retry);
+                const foreground = primePreview(work.code, () => alive() && mode === 'preview', retry, excluded);
                 foreground.then(async result => {
                     if (!alive() || mode !== 'preview') return;
                     markAddress(result);

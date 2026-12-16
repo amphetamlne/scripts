@@ -50,6 +50,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-browse-settings footer {display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
             #laosiji-recommendations .laosiji-workbench-tabs {display:flex;align-items:center;gap:6px;
                 flex-wrap:wrap;margin:.5rem 0;padding-bottom:5px;border-bottom:1px solid #8885}
+            #laosiji-recommendations [data-rec="local-record-filters"][hidden] {display:none!important}
+            #laosiji-recommendations [data-rec="record-search"] {box-sizing:border-box;max-width:100%;min-width:0;width:14rem}
             #laosiji-recommendations .laosiji-workbench-tabs [aria-pressed="true"] {font-weight:700;border-color:currentColor;background:#8882}
             #laosiji-recommendations .laosiji-workbench-tabs details {margin-left:auto}
             #laosiji-recommendations .laosiji-workbench-tabs details>[data-rec="settings-actions"] {display:flex;gap:5px;flex-wrap:wrap;margin-top:4px}
@@ -180,7 +182,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 <div data-rec="settings-actions">
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="browse-settings">浏览与推荐设置</button>
                     <button type="button" class="button is-small laosiji-rec-action" data-rec="enable"></button>
-                    <button type="button" class="button is-small laosiji-rec-action" data-rec="reset">重置推荐</button>
+                    <button type="button" class="button is-small laosiji-rec-action" data-rec="reset">清除浏览学习记录</button>
                 </div>
             </details>
         </div>
@@ -195,6 +197,12 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             <button type="button" class="button is-small laosiji-rec-action" data-rec="library" hidden>资源管理</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="empty-next" hidden></button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="undo" hidden>撤销</button>
+        </div>
+        <div class="laosiji-workbench-tabs" data-rec="local-record-filters" hidden>
+            <label>记录 <select data-rec="record-kind" aria-label="本机记录类型">
+                <option value="pending">待看</option><option value="watched">已看</option><option value="rated">已评分</option>
+            </select></label>
+            <input type="search" data-rec="record-search" aria-label="搜索本机记录" placeholder="搜编号、标题、演员">
         </div>
         <div class="laosiji-rec-secondary">
             <details data-rec="preferences-drawer" hidden>
@@ -1093,7 +1101,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const pool = kind === 'native' ? ordinarySequence : [...cards.children].map(node =>
                 [node, node._laosijiRecommendation]).filter(([, item]) => item);
             const candidates = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
-            const order = kind === 'saved' ? readPendingOrder() : candidates;
+            const order = kind === 'saved' ? readPendingOrder().filter(item => matchesLocalRecord(item, get('record-search').value || '')) : candidates;
             const current = order.findIndex(item => item.code === work.code);
             if (current < 0) {
                 if (kind === 'saved') {
@@ -1107,8 +1115,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const y = window.scrollY;
             const identity = location.pathname + location.search;
             launchCockpit({
-                order, current, pending: kind === 'saved', native: kind === 'native',
-                title: discovery.title + (kind === 'native' ? ' · 原列表顺序' : view === 'saved' ? ' · 待看' : ' · 当前推荐'),
+                order, current, pending: kind === 'saved', native: kind === 'native', library: kind === 'records',
+                title: discovery.title + (kind === 'native' ? ' · 原列表顺序' : kind === 'records' ? ' · 本机记录' : kind === 'saved' ? ' · 待看' : ' · 当前推荐'),
                 restore() {
                     if (identity !== location.pathname + location.search) return;
                     const next = card.isConnected ? card : (kind === 'native'
@@ -1309,6 +1317,13 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         };
     }
 
+    function matchesLocalRecord(work, input) {
+        const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '');
+        const fields = [work.code, work.title, ...(work.actorNames || []), ...Object.values(work.actorLabels || {})].map(normalize);
+        return input.normalize('NFKC').trim().split(/\s+/).map(normalize).filter(Boolean)
+            .every(term => fields.some(field => field.includes(term)));
+    }
+
     function render() {
         media.cleanup();
         if (!shelf.isConnected) return;
@@ -1319,6 +1334,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (detail) syncRating(get('detail-rating'), model.workCode(detailCode()), enabled);
         get('library').hidden = !resource.open;
         get('recommended').hidden = get('saved').hidden = !enabled;
+        get('local-record-filters').hidden = !enabled || view !== 'saved';
         get('recommended').setAttribute('aria-pressed', String(view === 'recommended'));
         get('saved').setAttribute('aria-pressed', String(view === 'saved'));
         get('refresh').hidden = get('discover').hidden = get('scope').hidden = get('cockpit').hidden = !enabled || view === 'saved';
@@ -1435,12 +1451,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             if (genreSeed) loadSource(genreSeed.genreUrl, epoch, doc => [...(list(doc)?.querySelectorAll(':scope > .item') || [])]
                 .slice(0, 36).map(card => readCard(card, genreSeed.genreUrl, { tags: genreSeed.tags.slice(0, 1) })).filter(Boolean));
         }
-        let displayed;
+        let displayed, recordTotal = 0, recordVisible = 0;
+        const recordKind = get('record-kind').value || 'pending';
+        const recordQuery = get('record-search').value || '';
         if (view === 'saved') {
-            displayed = pendingSaved.sort((a, b) => b.updatedAt - a.updatedAt)
+            const records = recordKind === 'watched' ? [...model.watchedMarks(data).values()]
+                : recordKind === 'rated' ? data.review.filter(item => item.stars >= 1 && item.stars <= 5) : pendingSaved;
+            recordTotal = records.length;
+            const eligible = records.sort((a, b) => b.updatedAt - a.updatedAt)
                 .map(item => works.get(item.code)).filter(work => work?.url && !isBlocked(work));
+            recordVisible = eligible.length;
+            displayed = eligible.filter(work => matchesLocalRecord(work, recordQuery));
             resumeCode = pendingResume() || resumeCode;
-            get('resume').hidden = !displayed.length;
+            get('resume').hidden = recordKind !== 'pending' || !displayed.length;
             get('resume').textContent = displayed.some(work => work.code === resumeCode) ? '继续待看' : '开始看待看';
         } else {
             if (current?.code) flags.set(current.code, { ...flags.get(current.code), watched: true });
@@ -1479,14 +1502,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             ensureCardTools(card, combined);
             syncCardInfo(footer, combined, state, preferences, true);
             syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved');
-            syncStartButton(footer, card, combined, true, view);
+            syncStartButton(footer, card, combined, true, view === 'saved' && recordKind !== 'pending' ? 'records' : view);
         }
         if (view === 'saved') {
-            const unavailable = savedCodes.size - displayed.length;
-            get('status').textContent = displayed.length ? `待看 ${displayed.length} 部`
-                + (unavailable ? ` · 另有 ${unavailable} 部未取得资料或被原有黑名单拦截` : '')
-                : unavailable ? '待看有记录，但目前没有可打开的作品。' : '还没有待看的作品。';
-            if (!displayed.length) emptyAction('去看推荐', () => switchView('recommended'));
+            const label = recordKind === 'watched' ? '已看' : recordKind === 'rated' ? '已评分' : '待看';
+            const unavailable = recordTotal - recordVisible;
+            get('status').textContent = displayed.length ? `${label} ${displayed.length} 部`
+                + (unavailable ? ` · 另有 ${unavailable} 部缺少资料或被黑名单拦截` : '')
+                : recordQuery.trim() ? '没有匹配的本机记录。'
+                : unavailable ? `${label}有记录，但目前没有可打开的作品。` : `还没有${label}的作品。`;
+            if (!displayed.length && recordQuery.trim()) emptyAction('清除搜索', () => {
+                get('record-search').value = ''; render(); get('record-search').focus();
+            });
+            else if (!displayed.length) emptyAction('去看推荐', () => switchView('recommended'));
         } else {
             get('status').textContent = displayed.length ? `本批 ${displayed.length} 部 · ${pageOnly ? '只在当前页挑选' : '使用本机已知候选'}`
                 : pendingSources ? '正在读取候选…' : excludedBatch.size ? '已到本轮末尾，没有新的作品。' : '当前范围暂无未处理的推荐。';
@@ -1746,7 +1774,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         saveData:'默认看卡片；关闭列表和后续大图预热、关闭自动读取类别。仍可手动打开预览和读取类别。',
         cockpit:'默认看预览；不预热列表，驾驶舱动态预热最多 8 张，并自动读取缺失类别。',
     };
-    const schemeKeys = Object.keys(model.previewProfiles.balanced);
+    let schemeReceipt, syncSettingsPanel;
     function applyBrowseEffects(keys) {
         if (keys.some(name => ['coverHoverWarm','coverClickWarm'].includes(name))) coverIntents?.suspend();
         if (keys.some(name => ['preheat','adaptivePreheat','previewWindow','autoCategories'].includes(name))) cockpit?.syncPreviewOptions();
@@ -1786,7 +1814,6 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         status.setAttribute('role','status');
         const rows = new Map();
         const footer = document.createElement('footer');
-        let previousScheme = null;
         function action(label, handler, container = footer) {
             const button = document.createElement('button');
             button.type = 'button';
@@ -1811,7 +1838,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const picked = scheme.value;
             explanation.textContent = picked ? schemeDetails[picked] : '先看方案会改变什么，再应用。不影响键位、推荐、待看或资源库。';
             apply.disabled = !picked || picked === active;
-            undo.hidden = !previousScheme;
+            undo.hidden = !schemeReceipt || schemeReceipt.epoch !== model.config().epoch;
         }
         scheme.onchange = update;
         const apply = action('应用方案', () => {
@@ -1819,21 +1846,27 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 const desired = model.previewProfiles[scheme.value];
                 if (!desired) return;
                 const before = model.browseOptions();
-                const old = Object.fromEntries(schemeKeys.map(key => [key,before[key]]));
-                if (!model.setBrowseOptions(desired)) throw new Error('invalid scheme');
-                previousScheme = old;
-                applyBrowseEffects(schemeKeys);
+                const changes = Object.entries(desired).filter(([key, value]) => before[key] !== value);
+                if (!changes.length) return;
+                const epoch = model.config().epoch;
+                if (!model.setBrowseOptions(Object.fromEntries(changes))) throw new Error('invalid scheme');
+                schemeReceipt = {epoch, changes: changes.map(([key, applied]) => ({key, previous:before[key], applied}))};
+                applyBrowseEffects(changes.map(([key]) => key));
                 status.textContent = '已应用「' + schemeLabels[scheme.value] + '」';
             } catch { status.textContent = '未能应用方案'; }
             update();
         }, presetButtons);
         const undo = action('撤销方案', () => {
-            if (!previousScheme) return;
+            if (!schemeReceipt || schemeReceipt.epoch !== model.config().epoch) return;
             try {
-                if (!model.setBrowseOptions(previousScheme)) throw new Error('invalid scheme');
-                previousScheme = null;
-                applyBrowseEffects(schemeKeys);
-                status.textContent = '已恢复应用前的预览设置';
+                const current = model.browseOptions();
+                const restore = schemeReceipt.changes.filter(({key, applied}) => current[key] === applied);
+                const preserved = schemeReceipt.changes.length - restore.length;
+                if (restore.length && !model.setBrowseOptions(Object.fromEntries(restore.map(({key, previous}) => [key, previous]))))
+                    throw new Error('invalid scheme');
+                schemeReceipt = undefined;
+                if (restore.length) applyBrowseEffects(restore.map(({key}) => key));
+                status.textContent = preserved ? '已保留后来修改的设置，其余已撤销' : '已恢复应用前的预览设置';
             } catch { status.textContent = '未能恢复方案'; }
             update();
         }, presetButtons);
@@ -1859,7 +1892,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                     try {
                         if (!model.setBrowseOption(name, name === 'previewWindow' ? Number(input.value) : select ? input.value : input.checked))
                             throw new Error('invalid setting');
-                        if (schemeKeys.includes(name)) previousScheme = null;
+                        // A later explicit edit of this field takes priority even if it changes back.
+                        if (schemeReceipt) schemeReceipt.changes = schemeReceipt.changes.filter(change => change.key !== name);
+                        if (!schemeReceipt?.changes.length) schemeReceipt = undefined;
                         applyBrowseEffects([name]);
                         status.textContent = '本机设置已保存';
                     } catch { status.textContent = '未能保存设置'; }
@@ -1873,7 +1908,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const enable = action('', () => { get('enable').click(); update(); });
         if (resource.open) action('管理收藏与黑名单', () => { panel.close(); resource.open('works'); });
         action('关闭', () => panel.close());
-        panel.addEventListener('close', () => panel.remove(), {once:true});
+        syncSettingsPanel = update;
+        panel.addEventListener('close', () => { syncSettingsPanel = undefined; panel.remove(); }, {once:true});
         panel.append(title, presets, groups, note, status, footer);
         document.body.append(panel);
         update();
@@ -1882,6 +1918,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     laosijiOpenBrowseWorkbench = () => {
         if (!shelf.isConnected) return false;
         if (home) shelf.open = true;
+        get('record-kind').value = 'pending';
+        get('record-search').value = '';
         if (model.config().enabled && view !== 'saved') switchView('saved'); else render();
         shelf.scrollIntoView?.({block:'start'});
         (model.config().enabled ? get('saved') : get('browse-settings')).focus({preventScroll:true});
@@ -1913,8 +1951,10 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
     get('recommended').onclick = () => switchView('recommended');
     get('saved').onclick = () => switchView('saved');
+    get('record-kind').onchange = render;
+    get('record-search').oninput = scheduleRefresh;
     get('resume').onclick = () => {
-        const order = readPendingOrder();
+        const order = readPendingOrder().filter(item => matchesLocalRecord(item, get('record-search').value || ''));
         if (!order.length) { render(); get('saved').focus({preventScroll:true}); return; }
         const trigger = get('resume');
         const index = order.findIndex(work => work.code === (pendingResume() || resumeCode));
@@ -1933,22 +1973,26 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     });
     get('undo').onclick = () => undoFeedback();
     get('reset').onclick = () => {
-        if (!window.confirm('重置本机的浏览记录和推荐偏好？本机待看及其中已手动标记的已看状态、资源管理中心记录会保留。')) return;
+        if (!window.confirm('只清除自动记录的浏览学习数据？主动添加的待看、已看、评分和偏好，以及资源库和续看位置都会保留。')) return;
         const state = model.config();
         const nextEpoch = `${Date.now()}-${crypto.randomUUID?.() || Math.random().toString(36).slice(2)}`;
         const created = [];
         const data = model.collectData(state.epoch);
-        const saved = model.activeSaved(data);
-        const keep = new Set(saved.map(item => item.code));
+        const marks = [...model.watchedMarks(data).values()];
+        const keep = new Set([...model.activeSaved(data), ...marks, ...data.review, ...data.feedback].map(item => item.code));
         function keepEntry(type, {key, ...entry}) {
-            const newKey = model.dataKey(nextEpoch, type, entry.code);
+            const recordId = entry.code || key?.slice(model.dataKey(state.epoch, type, '').length);
+            if (!recordId) return;
+            const newKey = model.dataKey(nextEpoch, type, recordId);
             GM_setValue(newKey, entry);
             created.push(newKey);
         }
         try {
-            for (const entry of saved) keepEntry('saved', entry);
+            for (const type of ['saved', 'feedback', 'review', 'tag', 'list']) {
+                for (const entry of data[type]) keepEntry(type, entry);
+            }
             for (const entry of data.work) if (keep.has(entry.code)) keepEntry('work', entry);
-            for (const entry of model.watchedMarks(data).values()) if (keep.has(entry.code)) keepEntry('watch', entry);
+            for (const entry of marks) keepEntry('watch', entry);
             GM_setValue(model.settingsKey, { ...state, epoch: nextEpoch });
         } catch {
             for (const key of created) { try { GM_deleteValue(key); } catch {} }
@@ -1968,14 +2012,25 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         stable = false;
         lastFeedback = undefined;
         clearFeedbackNotice();
-        resetMessage = '推荐已重置，待看保留';
+        resetMessage = '已清除浏览学习记录，主动标记与资源库保留';
         render();
     };
     shelf.addEventListener('toggle', render);
-    GM_addValueChangeListener(model.settingsKey, () => {
+    GM_addValueChangeListener(model.settingsKey, (_, previous, next, remote) => {
         if (!model.config().enabled) cockpit?.close();
         exposed = new Set();
-        scheduleRefresh();
+        if (remote) {
+            const before = model.browseOptions(previous || {}), after = model.browseOptions(next || {});
+            const changed = Object.keys(after).filter(key => before[key] !== after[key]);
+            if (schemeReceipt?.epoch !== model.config().epoch) schemeReceipt = undefined;
+            else if (schemeReceipt) {
+                schemeReceipt.changes = schemeReceipt.changes.filter(({key}) => !changed.includes(key));
+                if (!schemeReceipt.changes.length) schemeReceipt = undefined;
+            }
+            if (changed.length) applyBrowseEffects(changed);
+            else scheduleRefresh();
+            syncSettingsPanel?.();
+        } else scheduleRefresh();
     });
     resource.whenReady().then(scheduleRefresh, scheduleRefresh);
     for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'laosiji-preview-rating-change']) {

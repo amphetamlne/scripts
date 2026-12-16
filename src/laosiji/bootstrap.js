@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.57
+// @version      3.5.58
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -513,7 +513,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             try {
                 const response = await guard.forSource('image', job.provenance)(code);
                 return !guard.stopped() && response?.blob ? { blob: response.blob, pacingMs:pacing() }
-                    : { ...unavailable(), onDemandOnly: Boolean(response?.onDemandOnly) };
+                    : { ...unavailable(), onDemandOnly: Boolean(response?.onDemandOnly), ...(response?.gone ? {gone:true} : {}) };
             } catch { return unavailable(); }
         }
         const order = [...new Set(sources())];
@@ -521,15 +521,15 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         // Balance normal traffic across the configured sources, not failover around a restriction.
         for (const source of [...order.slice(start), ...order.slice(0, start)]) {
             if (guard.stopped()) break;
-            const url = await load(source, code, guard.forSource());
-            if (url && !guard.stopped()) {
+            const url = await load(source, code, guard.forSource(), job.exclude);
+            if (url && url !== job.exclude && !guard.stopped()) {
                 const result = { url, source };
                 sessionWrite(code, url);
                 await write(`thumb_preview_v1_${code}`, result);
                 return {...result,pacingMs:pacing()};
             }
         }
-        if (!guard.stopped() && job.priority()) await write(`thumb_preview_v1_${code}`, missing());
+        if (!guard.stopped() && job.priority() && !job.exclude) await write(`thumb_preview_v1_${code}`, missing());
         return unavailable();
     }
 
@@ -554,12 +554,12 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             .finally(() => { active = null; pump(); });
     }
 
-    const get = (code, visible, prioritized = !visible, image = false, provenance, refreshMissing = false) => {
+    const get = (code, visible, prioritized = !visible, image = false, provenance, refreshMissing = false, exclude = '') => {
         const id = image ? String(code || '') : String(code || '').trim().toUpperCase();
         if (!id) return Promise.resolve(missing());
-        const cacheId = image ? 'image:' + id : id;
+        const cacheId = image ? 'image:' + id : exclude ? 'retry:' + id + ':' + exclude : id;
         const quick = !image && sessionRead(id);
-        if (quick) return Promise.resolve().then(() => read(`thumb_preview_v1_${id}`)).then(entry =>
+        if (quick && quick !== exclude) return Promise.resolve().then(() => read(`thumb_preview_v1_${id}`)).then(entry =>
             ({url:quick, source:valid(entry) && entry.value.url === quick ? entry.value.source : null}),
         () => ({url:quick, source:null}));
         const subscriber = { live: visible || (() => true), order: prioritized ? ++priorityOrder : 0 };
@@ -572,7 +572,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
             return existing.task;
         }
         const subscribers = new Map([[channel, subscriber]]);
-        const job = { code:id, subscribers, image, provenance, refreshMissing, controller:new AbortController() };
+        const job = { code:id, subscribers, image, provenance, refreshMissing, exclude, controller:new AbortController() };
         job.live = () => !job.controller.signal.aborted && [...subscribers.values()].some(check => check.live());
         job.priority = () => Math.max(0, ...['manual', 'focused'].map(channel => {
             const check = subscribers.get(channel);
@@ -581,7 +581,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         job.task = Promise.resolve().then(async () => {
             if (!image) {
                 const item = await read(`thumb_preview_v1_${id}`);
-                if (valid(item) && (item.value.url || !job.refreshMissing)) return item.value;
+                if (valid(item) && (item.value.url ? item.value.url !== exclude : !job.refreshMissing)) return item.value;
             }
             if (!job.live()) return missing();
             return new Promise((finish, fail) => { Object.assign(job, {finish,fail,queuedAt:Date.now()}); jobs.push(job); pump(); });
@@ -590,7 +590,7 @@ function laosijiPreviewLoader({ read, write, sessionRead, sessionWrite, sources,
         return job.task;
     };
     get.image = (url, visible, prioritized = false, source) => get(url, visible, prioritized, true, source);
-    get.retry = (code, visible) => get(code, visible, true, false, undefined, true);
+    get.retry = (code, visible, exclude) => get(code, visible, true, false, undefined, true, exclude);
     get.prune = () => {
         if (active && !active.live()) active.controller.abort();
         else pump();
@@ -755,6 +755,7 @@ function laosijiPreviewBackground(request, {
                         || response?.finalUrl && new URL(response.finalUrl).origin !== url.origin
                         || !image && /<input[^>]*type=["']?password\b/i.test(response?.responseText || '')) stop('', 300000);
                     if (signal?.aborted || !live()) throw new Error('Preview no longer visible');
+                    if (image && (response?.status === 404 || response?.status === 410)) return {gone:true};
                     // A generic redirect may just be a canonical URL. Don't follow it
                     // in the background or turn it into an access-denied cooldown.
                     if (!response?.status || response.status >= 500 || response.status >= 300 && response.status < 400) pauseAfterFailure();

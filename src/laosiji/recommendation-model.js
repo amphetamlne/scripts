@@ -8,8 +8,8 @@ const laosijiRecommendations = (() => {
     const browseDefaults = {
         nativeEntry: true, autoBoards: false, initialView: 'preview', arrows: true, wheel: true, wheelTurn: true, preheat: true, adaptivePreheat: true, coverHoverWarm: true, coverClickWarm: true, previewWindow: 8, autoCategories: true, libraryTaste: true, continuous: true,
     };
-    function browseOptions() {
-        const stored = config().browse || {};
+    function browseOptions(state = config()) {
+        const stored = state?.browse || {};
         const options = Object.fromEntries(Object.entries(browseDefaults).map(([key, fallback]) => {
             if (key === 'previewWindow') return [key, [4,6,8].includes(stored[key]) ? stored[key] : fallback];
             if (typeof fallback !== 'boolean') return [key, ['preview','card'].includes(stored[key]) ? stored[key] : fallback];
@@ -122,13 +122,14 @@ const laosijiRecommendations = (() => {
                 groups[type].push({ key, ...value });
             }
         }
-        const savedCodes = new Set(activeSaved(groups).map(item => item.code));
+        const personalCodes = new Set([...activeSaved(groups), ...groups.watch, ...groups.review,
+            ...groups.feedback].map(item => item.code));
         const cutoff = Date.now() - 45 * day;
         for (const [type, limit] of [['event', 1000], ['work', 700]]) {
             const sorted = groups[type].sort((a, b) => b.updatedAt - a.updatedAt);
             let counted = 0;
             groups[type] = sorted.filter(item => {
-                if (type === 'work' && savedCodes.has(item.code)) return true;
+                if (type === 'work' && personalCodes.has(item.code)) return true;
                 if (counted++ < limit && (type === 'work' || item.updatedAt >= cutoff)) return true;
                 GM_deleteValue(item.key);
                 return false;
