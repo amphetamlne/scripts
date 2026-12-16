@@ -619,12 +619,12 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
 
     function savePosition() {
-        if (!current || !visibleMediaUrl || get('picture').dataset.kind === 'cover') return;
-        // The position belongs to the decoded image, not to its old layout box.
-        if (!mediaReady) return;
+        const view = get('picture');
+        const kind = view.dataset.kind;
+        if (!current || !visibleMediaUrl || !mediaReady || !['sheet','still'].includes(kind)) return;
         const key = current.code;
         progressByWork.delete(key);
-        progressByWork.set(key, { url: visibleMediaUrl, top: get('picture').scrollTop || 0 });
+        progressByWork.set(key, { url: visibleMediaUrl, kind, top: view.scrollTop || 0 });
         if (progressByWork.size > 48) progressByWork.delete(progressByWork.keys().next().value);
     }
 
@@ -639,12 +639,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         const image = url ? cached || document.createElement('img') : null;
         const defer = Boolean(!fallback && image && !cached);
         const progress = !fallback && progressByWork.get(current?.code);
+        const kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
         function paint() {
             if (!alive()) return;
             visibleMediaUrl = url || '';
             view.replaceChildren(...(image ? [image] : []));
             view.dataset.zoom = '0';
-            view.dataset.kind = sheet ? 'sheet' : fallback ? 'cover' : 'still';
+            view.dataset.kind = kind;
             view.scrollTop = 0;
             view.setAttribute('aria-busy', 'false');
             zoom.hidden = !url || !fallback;
@@ -667,7 +668,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (sheet && landing === 'end') {
                 view.scrollTop = view.scrollHeight;
                 landing = 'start';
-            } else if (progress?.url === url) view.scrollTop = progress.top;
+            } else if (progress?.url === url && progress.kind === kind) {
+                view.scrollTop = Math.min(progress.top, Math.max(0, view.scrollHeight - view.clientHeight));
+            }
             if (sheet) {
                 get('preview').textContent = '整片抽帧拼图 · 可向下滚动';
                 if (current) {
@@ -772,7 +775,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
 
     function restoredFrame(work) {
-        const index = previews.indexOf(progressByWork.get(work.code)?.url);
+        const progress = progressByWork.get(work.code);
+        const index = progress?.kind === (isSheet ? 'sheet' : 'still') ? previews.indexOf(progress.url) : -1;
+        if (progress && index < 0) progressByWork.delete(work.code);
         if (!isSheet && landing === 'end') {
             landing = 'start';
             setFrame(previews.length - 1);
@@ -1235,14 +1240,16 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         // Page previews become stale while this surface owns the screen.
         // Give the new foreground a chance to adopt a same-work transfer before pruning.
         if (prunePreview) Promise.resolve().then(prunePreview);
-        landing = enterAt;
+        landing = enterAt === 'end' ? 'end' : 'start';
         sheetEdge = null;
         if (mode === 'tools' && work?.code !== current?.code) {
             mode = 'preview';
             clearTools();
         }
         savePosition();
-        if (current && work && current.code !== work.code) progressByWork.delete(work.code);
+        // Explicit backward navigation keeps the last displayed frame. A new work
+        // reached by forward navigation or by the scroll edge keeps its own landing rule.
+        if (enterAt !== 'restore' && current && work && current.code !== work.code) progressByWork.delete(work.code);
         pictureRequest?.cancel?.();
         pictureRequest = null;
         get('picture').setAttribute('aria-busy', 'false');
@@ -1659,8 +1666,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     };
     get('previous').onclick = () => {
         wantNext = null;
-        if (anchorSession?.pending && filterPending) { navigatePending(-1); return; }
-        if (cursor > 0) show(history[--cursor]);
+        const previous = get('previous');
+        const hadFocus = document.activeElement === previous;
+        if (anchorSession?.pending && filterPending) navigatePending(-1, 'restore');
+        else if (cursor > 0) show(history[--cursor], {enterAt:'restore'});
+        if (hadFocus && previous.disabled) {
+            (mode === 'preview' ? get('picture') : get('close')).focus({preventScroll:true});
+        }
     };
     get('boards').onclick = () => {
         if (context?.pageOnly || boardBusy) return;
@@ -2087,7 +2099,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 }
                 history.splice(0, history.length, ...anchorSession.order);
                 cursor = anchorSession.current;
-                if (!anchorSession.resume) progressByWork.delete(history[cursor]?.code);
+                if (!anchorSession.resume) progressByWork.clear();
                 mode = model.browseOptions().initialView;
                 show(history[cursor]);
             } else {

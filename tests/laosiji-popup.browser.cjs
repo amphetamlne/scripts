@@ -123,6 +123,7 @@ async function run(browser) {
     const genre = origin + '/tags?c1=7';
     const third = origin + '/v/item3';
     const sheet = origin + '/sheet.svg';
+    const secondSheet = origin + '/second-sheet.svg';
     const photos = [origin + '/one.png', origin + '/two.png'];
     const thirdStill = origin + '/third-still.png';
     const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -150,7 +151,7 @@ async function run(browser) {
         requests.push(url);
         onRequestArrival.get(url)?.();
         if (continuationDelays.has(url)) await continuationDelays.get(url);
-        if (url === sheet) return route.fulfill({contentType: 'image/svg+xml',
+        if (url === sheet || url === secondSheet) return route.fulfill({contentType: 'image/svg+xml',
             body: '<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="3100"><rect width="1500" height="3100" fill="#335"/></svg>'});
         if (photos.includes(url) || url === thirdStill || /^https:\/\/fixture\.invalid\/buffer\/TEST-0[123]\.png$/.test(url))
             return route.fulfill({ contentType: 'image/png', body: pixel });
@@ -701,12 +702,13 @@ async function run(browser) {
     await page.keyboard.press('ArrowDown');
     await page.waitForFunction(() => document.querySelector('[data-cockpit="picture"]').scrollTop > 350);
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-01/);
+    const beforeForward = await picture.evaluate(view=>view.scrollTop);
     await page.keyboard.press('ArrowRight');
     await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-02'}).waitFor();
     await page.keyboard.press('ArrowLeft');
     await cockpit.locator('[data-cockpit="title"]').filter({hasText:'TEST-01'}).waitFor();
     await picture.locator('img.rec-cockpit-sheet').waitFor();
-    assert.equal(await picture.evaluate(view => view.scrollTop), 0);
+    assert.equal(await picture.evaluate(view => view.scrollTop), beforeForward);
     await picture.evaluate(view => { view.scrollTop = 230; });
     await mode('card').click();
     await mode('preview').click();
@@ -1437,6 +1439,100 @@ async function run(browser) {
     assert.deepEqual(requests.slice(galleryOffset),[]);
     await page.keyboard.press('Escape');
     documents.set(third,oldGallery);
+    const rewindPage = origin+'/search?q=rewind-preview';
+    documents.set(rewindPage,chartCards(1,2));
+    const galleryFrames = [...photos,thirdStill];
+    const mediaPath = 'laosijiRecommendations.data.v1.rewind.cockpit.';
+    const catalog = ['TEST-01','TEST-02'];
+    const titleCode = async () => (await cockpit.locator('[data-cockpit="title"]').textContent()).trim().split(' ')[0];
+    const waitForImg = url => picture.locator('img[src="'+url+'"]').waitFor();
+    const scrollTop = () => picture.evaluate(view=>view.scrollTop);
+    for (const entryKind of ['recommended','card','pending']) {
+        for (const type of ['sheet','still']) {
+            await page.goto(rewindPage);
+            const now = Date.now();
+            const seed = [['laosijiRecommendations.settings.v1',{enabled:true,epoch:'rewind',
+                browse:{preheat:false,autoCategories:false,continuous:false,initialView:'preview'}}]];
+            if (type === 'sheet') seed.push([mediaPath+'sheets',{
+                'TEST-01':{at:now,url:sheet}, 'TEST-02':{at:now,url:secondSheet},
+            }]);
+            else seed.push([mediaPath+'frames',Object.fromEntries(catalog.map(code=>[code,{at:now,urls:galleryFrames}]))]);
+            if (entryKind === 'pending') {
+                catalog.forEach((code,index)=>{
+                    seed.push(['laosijiRecommendations.data.v1.rewind.work.'+code,{code,url:origin+'/v/item'+(index+1),updatedAt:now}]);
+                    seed.push(['laosijiRecommendations.data.v1.rewind.saved.'+code,{code,saved:true,updatedAt:now-index}]);
+                });
+            }
+            await hydrate(seed,type==='still' ? 'native-no-address' : false);
+            const entry = entryKind === 'recommended' ? page.locator('[data-rec="cockpit"]')
+                : entryKind === 'pending' ? page.locator('[data-rec="resume"]')
+                : page.locator('.movie-list .item[data-code="TEST-01"] .laosiji-cockpit-start');
+            if (entryKind === 'pending') await page.locator('[data-rec="saved"]').click();
+            const requestStart = requests.length;
+            await entry.click();
+            const first = await titleCode();
+            const other = catalog.find(code=>code!==first);
+            const sheets = {'TEST-01':sheet,'TEST-02':secondSheet};
+            await waitForImg(type==='sheet' ? sheets[first] : photos[0]);
+            assert.equal(await scrollTop(),0);
+            if (type === 'sheet') {
+                assert.equal(await picture.evaluate(view=>view.scrollTop=240),240);
+            } else {
+                await page.keyboard.press('ArrowDown');
+                await waitForImg(photos[1]);
+                await page.keyboard.press('ArrowDown');
+                await waitForImg(thirdStill);
+            }
+            await page.keyboard.press('ArrowRight');
+            assert.equal(await titleCode(),other);
+            await waitForImg(type==='sheet' ? sheets[other] : photos[0]);
+            assert.equal(await scrollTop(),0);
+            const beforeRewind = requests.length;
+            if (entryKind === 'card') await cockpit.locator('[data-cockpit="previous"]').click();
+            else await page.keyboard.press('ArrowLeft');
+            assert.equal(await titleCode(),first);
+            await waitForImg(type==='sheet' ? sheets[first] : thirdStill);
+            if (type === 'sheet') assert.equal(await scrollTop(),240);
+            assert.equal(requests.length,beforeRewind,'the restored media was already loaded');
+            await page.keyboard.press('ArrowRight');
+            assert.equal(await titleCode(),other);
+            await waitForImg(type==='sheet' ? sheets[other] : photos[0]);
+
+            if (type === 'still' && entryKind === 'recommended') {
+                await page.evaluate(({key,code})=>{
+                    const frames=GM_getValue(key);
+                    frames[code].urls=frames[code].urls.slice(0,2);
+                    GM_setValue(key,frames);
+                },{key:mediaPath+'frames',code:first});
+                await page.keyboard.press('ArrowLeft');
+                assert.equal(await titleCode(),first);
+                await waitForImg(photos[0]);
+            }
+            if (type === 'sheet' && entryKind === 'pending') {
+                await page.keyboard.press('ArrowLeft');
+                await waitForImg(sheets[first]);
+                assert.equal(await scrollTop(),240);
+            }
+            await cockpit.locator('[data-cockpit="close"]').click();
+            assert.deepEqual(requests.slice(requestStart),type==='sheet' ? [sheets[first],sheets[other]] : galleryFrames);
+            if (type === 'sheet' && entryKind === 'card') {
+                await entry.click();
+                await waitForImg(sheets[first]);
+                assert.equal(await scrollTop(),0,'a fresh card entry starts at the top');
+                await cockpit.locator('[data-cockpit="close"]').click();
+            }
+            if (type === 'sheet' && entryKind === 'pending') {
+                await visit(rewindPage);
+                await page.locator('[data-rec="saved"]').click();
+                await page.locator('[data-rec="resume"]').click();
+                assert.equal(await titleCode(),first,'the pending resume restores the work across reload');
+                await waitForImg(sheets[first]);
+                assert.equal(await scrollTop(),0,'the scroll position stays in memory only');
+                await cockpit.locator('[data-cockpit="close"]').click();
+            }
+        }
+    }
+
     // Open the same workbench entry on a male actor detail route, with no movie grid.
     const actorIndex = origin+'/actors/m4';
     documents.set(actorIndex, '<main><h1 class="actor-section-name">Cedar</h1><span class="symbol male"></span>'
