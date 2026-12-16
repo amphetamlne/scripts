@@ -1329,3 +1329,29 @@ test('演员少推精确匹配站内 ID，影响下一批且和作品反馈、�
     assert.equal(ranked[1].lessTags.length,0);
     assert.equal(model.rank(works,new Map(),[],{...data,feedback:[{code:'A-1',action:'dismiss'}]},()=>false).length,1);
 });
+
+
+test('清除显式偏好保留其他时期、待看、已看、评分、站内导入片单与自动学习', () => {
+    const page = rankingPage();
+    const key = page.key;
+    const records = {
+        'tag.amber':{code:'amber',label:'Amber'},
+        'actorPreference.a1':{code:'a1',label:'Aster',direction:'less'},
+        'list.manual':{code:'manual',manual:true},
+        'feedback.ONE-1':{code:'ONE-1',action:'more'},
+        'feedback.TWO-2':{code:'TWO-2',action:'dismiss'},
+        'list.native':{code:'native',preferred:true},
+        'feedback.SAVED-3':{code:'SAVED-3',action:'save'},
+        'feedback.DONE-4':{code:'DONE-4',action:'watched'},
+        'watch.DONE-5':{code:'DONE-5',action:'watched'},
+        'review.RATE-6':{code:'RATE-6',stars:4},
+        'event.one':{code:'ONE-1',updatedAt:Date.now()},
+    };
+    for (const [name,value] of Object.entries(records)) page.values.set(key(name),value);
+    const other = page.model.dataKey('other','tag','amber');
+    page.values.set(other,records['tag.amber']);
+    assert.equal(page.model.clearExplicitPreferences('test').count,5);
+    for (const name of Object.keys(records).slice(5)) assert.equal(page.values.get(key(name)),records[name]);
+    assert.equal(page.values.has(other),true);
+    assert.equal(page.model.clearExplicitPreferences('test').count,0);
+});

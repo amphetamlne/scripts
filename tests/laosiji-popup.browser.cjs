@@ -1192,12 +1192,17 @@ async function run(browser) {
     const peer = await context.newPage();
     const pendingTest = origin + '/search?q=pending-two-tabs';
     documents.set(pendingTest, chartCards(1,2,3));
-    const sharedStore = () => {
+    const sharedStore = (subscribe = false) => {
         const prefix = 'fixture-cross-tab:';
         window.GM_getValue = (key, fallback) => JSON.parse(localStorage.getItem(prefix+key) ?? 'null') ?? fallback;
         window.GM_setValue = (key, value) => localStorage.setItem(prefix+key, JSON.stringify(value));
         window.GM_listValues = () => Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>k.slice(prefix.length));
         window.GM_deleteValue = key => localStorage.removeItem(prefix+key);
+        if (subscribe) window.GM_addValueChangeListener = (name, handler) => {
+            window.addEventListener('storage',event => {
+                if (event.key === prefix+name) handler(name,JSON.parse(event.oldValue),JSON.parse(event.newValue),true);
+            });
+        };
     };
     await page.goto(pendingTest);
     await peer.goto(pendingTest);
@@ -1380,6 +1385,83 @@ async function run(browser) {
         path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'actor-discovery.png')
     });
 
+    // Exercise record notifications and all clear actions on an isolated, synthetic store.
+    const governancePage = origin+'/';
+    const recordsPeer = await context.newPage();
+    await page.setViewportSize({width:920,height:800});
+    await page.goto(governancePage);
+    await recordsPeer.goto(governancePage);
+    for (const tab of [page,recordsPeer]) {
+        await tab.evaluate(services);
+        await tab.evaluate(sharedStore,true);
+    }
+    await page.evaluate(() => {
+        GM_setValue('laosijiRecommendations.settings.v1',{enabled:true,epoch:'governance',
+            browse:{autoCategories:false,preheat:false}});
+        const prefix='laosijiRecommendations.data.v1.governance.';
+        GM_setValue(prefix+'work.TEST-01',{code:'TEST-01',url:'/v/item1',title:'First fixture',updatedAt:Date.now()});
+        GM_setValue(prefix+'work.TEST-02',{code:'TEST-02',url:'/v/item2',title:'Second fixture',updatedAt:Date.now()});
+        GM_setValue(prefix+'watch.TEST-02',{code:'TEST-02',action:'watched',updatedAt:9});
+        GM_setValue(prefix+'review.TEST-01',{code:'TEST-01',stars:4,updatedAt:9});
+        GM_setValue(prefix+'tag.amber',{code:'amber',label:'Amber'});
+        GM_setValue(prefix+'actorPreference.a1',{code:'a1',label:'Aster',direction:'less'});
+        GM_setValue(prefix+'event.fixture',{code:'TEST-01',updatedAt:Date.now()});
+        GM_setValue(prefix+'cockpit.frames',{TEST:{urls:['blob:fixture']}});
+        window.fixtureCacheCalls=0;
+        deps.clearPreviewCache=async()=>{window.fixtureCacheCalls++;return 2;};
+    });
+    for (const tab of [page,recordsPeer]) await tab.evaluate(app+'\nVi.sync(); laosijiJavdbRecommendations(deps);');
+    const savedTab = tab => tab.locator('[data-rec="saved"]');
+    await save(page.locator('.movie-list [data-code="TEST-01"]')).click();
+    const peerSummary = recordsPeer.locator('[data-rec="summary-saved"]');
+    await recordsPeer.waitForFunction(()=>document.querySelector('[data-rec="summary-saved"]')?.textContent==='待看 1');
+    await peerSummary.click();
+    await recordsPeer.locator('.laosiji-rec-card').filter({hasText:'TEST-01'}).waitFor();
+    // Home shortcut and the open record tab use the same persisted count.
+    assert.equal(await savedTab(recordsPeer).textContent(),'待看 (1)');
+    const recordKind = recordsPeer.getByLabel('本机记录类型');
+    await recordKind.selectOption('watched');
+    const watchedCard = recordsPeer.locator('.laosiji-rec-card').filter({hasText:'TEST-02'});
+    await watchedCard.waitFor();
+    assert.equal(await watchedCard.locator('.laosiji-feedback-actions').isVisible(),false);
+    const recordSearch = recordsPeer.getByLabel('搜索本机记录');
+    await recordSearch.fill('no-match');
+    await recordsPeer.getByRole('button',{name:'清除搜索',exact:true}).waitFor();
+    await recordKind.selectOption('rated');
+    await recordSearch.fill('TEST01');
+    const ratedCard = recordsPeer.locator('.laosiji-rec-card').filter({hasText:'TEST-01'});
+    await ratedCard.getByRole('button',{name:'从这张开始'}).click();
+    await recordsPeer.locator('[data-cockpit="close"]').click();
+    assert.equal(await recordKind.inputValue(),'rated');
+    assert.equal(await recordSearch.inputValue(),'TEST01');
+    assert.equal(await ratedCard.getByRole('button',{name:'从这张开始'}).evaluate(node=>node===document.activeElement),true);
+    await recordsPeer.close();
+
+    const snap = () => page.evaluate(() => Object.fromEntries(['tag','actorPreference','saved','watch','review','event','cockpit'].map(type=>[type,
+        GM_listValues().filter(key=>key.startsWith('laosijiRecommendations.data.v1.'+GM_getValue('laosijiRecommendations.settings.v1').epoch+'.'+type+'.')).length])));
+    await page.locator('[data-rec="settings"] > summary').click();
+    await page.locator('[data-rec="browse-settings"]').click();
+    const settings = page.getByRole('dialog',{name:'浏览与推荐设置'});
+    const before = await snap();
+    page.once('dialog',dialog=>dialog.dismiss());
+    await settings.getByRole('button',{name:'清除显式偏好',exact:true}).click();
+    assert.deepEqual(await snap(),before);
+    page.once('dialog',dialog=>dialog.accept());
+    await settings.getByRole('button',{name:'清除预览缓存',exact:true}).click();
+    await settings.getByText('另移除 2 条三源缓存',{exact:false}).waitFor();
+    assert.equal(await page.evaluate(()=>fixtureCacheCalls),1);
+    assert.deepEqual(await snap(),{...before,cockpit:0});
+    page.once('dialog',dialog=>dialog.accept());
+    await settings.getByRole('button',{name:'清除显式偏好',exact:true}).click();
+    assert.deepEqual(await snap(),{...before,cockpit:0,tag:0,actorPreference:0});
+    await page.evaluate(()=>GM_setValue('laosijiRecommendations.data.v1.governance.cockpit.frames',{TEST:{urls:['blob:retained']}}));
+    page.once('dialog',dialog=>dialog.accept());
+    await settings.getByRole('button',{name:'清除浏览学习记录',exact:true}).click();
+    const final = await snap();
+    assert.equal(final.event,0);
+    assert.equal(final.cockpit,1);
+    for (const type of ['saved','watch','review']) assert.equal(final[type],before[type]);
+    await settings.getByRole('button',{name:'关闭',exact:true}).click();
     assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }

@@ -2,7 +2,7 @@
 let laosijiOpenBrowseSettings;
 let laosijiOpenBrowseWorkbench;
 
-function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, attachCardTools, resolvePreview, warmPreview, preloadPreview, displayPreview, prunePreview, cachedPreview, readCachedPreview, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
+function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detailCode, applyCardLayout, attachCardTools, resolvePreview, warmPreview, preloadPreview, displayPreview, prunePreview, cachedPreview, readCachedPreview, clearPreviewCache, shortcutGroups, readStillsCdn, hideCoverPreview, openDetail, openTools, panelCode, actorInfoEnabled = () => true }) {
     const model = laosijiRecommendations;
     const detail = /^\/v\/[^/]+\/?$/.test(location.pathname);
     if (!model.javdb || window.top !== window) return;
@@ -838,6 +838,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             else GM_deleteValue(key);
         } catch { return false; }
         if (tag) { tagsChanged = true; stable = true; }
+        model.publishRecordChange();
         lastFeedback = undefined;
         clearFeedbackNotice();
         render();
@@ -868,6 +869,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             throw error;
         }
         lastFeedback = { key, epoch, previous, next };
+        model.publishRecordChange();
         if (view === 'recommended') stable = true;
         render();
         if (!inCockpit) offerUndo(action === 'save' ? '已加入待看' : action === null ? '已移出待看'
@@ -1002,6 +1004,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         }
         tagsChanged = true;
         stable = true;
+        model.publishRecordChange();
         render();
         if (!cockpit?.isOpen()) offerUndo(direction === 'neutral' ? '已取消标签偏好' : direction === 'less' ? '已记录少推标签' : '已记录多推标签');
         else {
@@ -1024,6 +1027,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             lastFeedback = {key, epoch, previous, next, tag:true};
         } catch { return false; }
         stable = tagsChanged = true;
+        model.publishRecordChange();
         render();
         const message = (less ? '下一批少推演员 ' : '已取消少推演员 ') + label;
         if (cockpit?.isOpen()) cockpit.notifyTag(message);
@@ -1152,7 +1156,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         return bar;
     }
 
-    function syncFeedbackActions(footer, work, savedCodes, feedback, enabled, savedView = false) {
+    function syncFeedbackActions(footer, work, savedCodes, feedback, enabled, savedView = false, recordedView = false) {
         const actions = cardActions(footer);
         let row = actions.querySelector('.laosiji-feedback-actions');
         if (!row) {
@@ -1162,6 +1166,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             row.setAttribute('role', 'group');
             actions.append(row);
         }
+        row.hidden = recordedView;
+        if (recordedView) return;
         if (row.children.length !== (savedView ? 2 : 3)) {
             row.replaceChildren(...Array.from({ length: savedView ? 2 : 3 }, () => {
                 const button = document.createElement('button');
@@ -1258,13 +1264,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const pool = kind === 'native' ? ordinarySequence : [...cards.children].map(node =>
                 [node, node._laosijiRecommendation]).filter(([, item]) => item);
             const candidates = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
-            const order = kind === 'saved' ? readPendingOrder().filter(item => matchesLocalRecord(item, get('record-search').value || ''))
+            const query = get('record-search').value || '';
+            const kindNow = get('record-kind').value;
+            const allowedCodes = kind === 'records' ? new Set(model.localRecords(kindNow, model.collectData(model.config().epoch)).map(item => item.code)) : null;
+            const order = kind === 'saved' ? readPendingOrder().filter(item => matchesLocalRecord(item, query))
+                : kind === 'records' ? candidates.filter(item => allowedCodes.has(item.code) && matchesLocalRecord(item, query))
                 : kind === 'recommended' ? freshRecommendationOrder(candidates, work.code) : candidates;
             const current = order.findIndex(item => item.code === work.code);
             if (current < 0) {
-                if (kind === 'saved') {
+                if (kind === 'saved' || kind === 'records') {
                     render();
-                    get('status').textContent = '这部作品已不在待看中。';
+                    get('status').textContent = kind === 'saved' ? '这部作品已不在待看中。' : '这部作品已不在当前本机记录中。';
                     get('saved').focus({preventScroll:true});
                 }
                 return;
@@ -1716,8 +1726,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const recordKind = get('record-kind').value || 'pending';
         const recordQuery = get('record-search').value || '';
         if (view === 'saved') {
-            const records = recordKind === 'watched' ? [...model.watchedMarks(data).values()]
-                : recordKind === 'rated' ? data.review.filter(item => item.stars >= 1 && item.stars <= 5) : pendingSaved;
+            const records = model.localRecords(recordKind, data);
             recordTotal = records.length;
             const eligible = records.sort((a, b) => b.updatedAt - a.updatedAt)
                 .map(item => works.get(item.code)).filter(work => work?.url && !isBlocked(work));
@@ -1762,7 +1771,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const combined = model.mergeWork(work, works.get(work.code) || {});
             ensureCardTools(card, combined);
             syncCardInfo(footer, combined, state, preferences, true, false, undefined, mutedActors);
-            syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved');
+            syncFeedbackActions(footer, combined, savedCodes, feedbackByCode.get(work.code), true, view === 'saved', view === 'saved' && recordKind !== 'pending');
             syncStartButton(footer, card, combined, true, view === 'saved' && recordKind !== 'pending' ? 'records' : view);
         }
         if (view === 'saved') {
@@ -2009,7 +2018,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     get('cockpit').onclick = () => launchCockpit();
     get('native-cockpit').onclick = openNativeCockpit;
     const settingsGroups = [
-        ['入口与导航', [
+        ['浏览与按键', [
             ['nativeEntry', '显示原生列表的驾驶舱入口'],
             ['autoBoards', '打开原生榜单后自动进驾驶舱'],
             ['initialView', '驾驶舱默认画面'],
@@ -2017,16 +2026,16 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             ['wheel', '滚轮可翻独立剧照（长图始终正常滚动）'],
             ['wheelTurn', '长图边缘重新滚动时切换作品'],
         ]],
-        ['预览与流量', [
+        ['预热与流量', [
             ['coverHoverWarm', '列表：停留在封面上时预热'],
             ['coverClickWarm', '列表：点击封面时预热'],
             ['autoCategories', '驾驶舱：停留时自动读取缺失类别'],
             ['preheat', '驾驶舱：预热后续大图'],
             ['adaptivePreheat', '驾驶舱：快翻少预热，停留后补满'],
             ['previewWindow', '驾驶舱：预热窗口（含当前）'],
-        ]],
-        ['推荐与资源库', [
             ['continuous', '推荐驾驶舱接近末尾时自动续看'],
+        ]],
+        ['数据与隐私', [
             ['libraryTaste', '资源库收藏和已看参与推荐排序'],
         ]],
     ];
@@ -2058,7 +2067,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         note.className = 'laosiji-settings-note';
         const governance = document.createElement('fieldset');
         const governanceTitle = document.createElement('legend');
-        governanceTitle.textContent = '记录与隐私';
+        governanceTitle.textContent = '清除本机数据';
         governance.append(governanceTitle, note);
         const groups = document.createDocumentFragment();
         const presets = document.createElement('fieldset');
@@ -2186,6 +2195,57 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 rows.set(name, input);
             }
         }
+        const explain = (text, label, handler) => {
+            const row = document.createElement('div');
+            const copy = document.createElement('p');
+            copy.className = 'laosiji-settings-note';
+            copy.textContent = text;
+            row.append(copy);
+            const button = action(label, handler, row);
+            governance.append(row);
+            return button;
+        };
+        if (clearPreviewCache) {
+            const clearCache = explain('移除本标签页驾驶舱图缓存和本机三源缓存。待看、评分和推荐记录保留。',
+                '清除预览缓存', async () => {
+                    if (!window.confirm('清除本机预览缓存？以后打开预览时可能需要重新读取。')) return;
+                    clearCache.disabled = true;
+                    try {
+                        coverIntents?.suspend();
+                        cockpit?.resetPreviewCache();
+                        prunePreview?.();
+                        const {epoch} = model.config();
+                        for (const key of ['frames','sheets']) GM_deleteValue(model.dataKey(epoch, 'cockpit', key));
+                        const removed = await clearPreviewCache();
+                        previewIndexRevision++;
+                        previewCacheIndex.clear();
+                        previewCacheQueue.clear();
+                        render();
+                        status.textContent = `已清空驾驶舱图缓存，另移除 ${removed} 条三源缓存`;
+                    } catch { status.textContent = '缓存清理未完成，可稍后重试'; }
+                    finally { clearCache.disabled = false; }
+                });
+        }
+        explain('清除浏览、观看等自动学习记录。主动反馈、本机记录、续看位置和预览缓存保留。',
+            '清除浏览学习记录', () => {
+                const result = get('reset').onclick();
+                if (result) status.textContent = result;
+            });
+        explain('清除作品推荐反馈、类别偏好、少推演员和手动片单偏好。待看、已看、评分、缓存和站内收藏保留。',
+            '清除显式偏好', () => {
+                if (!window.confirm('清除本机显式推荐偏好？此操作不能撤销，待看、已看、评分与浏览学习保留。')) return;
+                const result = model.clearExplicitPreferences(model.config().epoch);
+                if (result.failed) {
+                    status.textContent = result.partial ? '未能完成清理，部分偏好未恢复' : '显式偏好未清除';
+                    return;
+                }
+                lastFeedback = undefined;
+                clearFeedbackNotice();
+                stable = tagsChanged = true;
+                model.publishRecordChange();
+                render();
+                status.textContent = `已清除 ${result.count} 条显式偏好`;
+            });
         const enable = action('', () => { get('enable').click(); update(); });
         if (resource.open) action('管理收藏与黑名单', () => { panel.close(); resource.open('works'); });
         action('关闭', () => panel.close());
@@ -2259,7 +2319,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     });
     get('undo').onclick = () => undoFeedback();
     get('reset').onclick = () => {
-        if (!window.confirm('只清除自动记录的浏览学习数据？主动添加的待看、已看、评分和偏好，以及资源库和续看位置都会保留。')) return;
+        if (!window.confirm('只清除自动记录的浏览学习数据？主动添加的待看、已看、评分和偏好，以及资源库、续看位置和预览缓存都会保留。')) return;
         const state = model.config();
         const nextEpoch = `${Date.now()}-${crypto.randomUUID?.() || Math.random().toString(36).slice(2)}`;
         const created = [];
@@ -2279,12 +2339,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             }
             for (const entry of data.work) if (keep.has(entry.code)) keepEntry('work', entry);
             for (const entry of marks) keepEntry('watch', entry);
+            for (const name of ['frames','sheets']) {
+                const cache = GM_getValue(model.dataKey(state.epoch, 'cockpit', name), null);
+                if (!cache) continue;
+                const key = model.dataKey(nextEpoch, 'cockpit', name);
+                GM_setValue(key, cache);
+                created.push(key);
+            }
             GM_setValue(model.settingsKey, { ...state, epoch: nextEpoch });
         } catch {
             for (const key of created) { try { GM_deleteValue(key); } catch {} }
             resetMessage = '重置未完成，原记录保留';
             render();
-            return;
+            return '浏览学习记录未清除';
         }
         for (const key of GM_listValues()) {
             if (key.startsWith(`${model.dataPrefix}${state.epoch}.`)) {
@@ -2300,6 +2367,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         clearFeedbackNotice();
         resetMessage = '已清除浏览学习记录，主动标记与资源库保留';
         render();
+        return '已清除浏览学习记录，主动标记与资源库保留';
     };
     shelf.addEventListener('toggle', render);
     GM_addValueChangeListener(model.settingsKey, (_, previous, next, remote) => {
@@ -2317,6 +2385,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             else scheduleRefresh();
             syncSettingsPanel?.();
         } else scheduleRefresh();
+    });
+    GM_addValueChangeListener(model.recordsKey, (_, previous, next, remote) => {
+        if (remote && next?.epoch === model.config().epoch) scheduleRefresh();
     });
     resource.whenReady().then(scheduleRefresh, scheduleRefresh);
     for (const event of ['laosiji-resource-state-changed', 'laosiji-resource-state-ready', 'laosiji-preview-rating-change']) {

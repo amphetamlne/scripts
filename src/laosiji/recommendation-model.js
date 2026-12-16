@@ -1,5 +1,6 @@
 const laosijiRecommendations = (() => {
     const settingsKey = 'laosijiRecommendations.settings.v1';
+    const recordsKey = 'laosijiRecommendations.recordsChanged.v1';
     const dataPrefix = 'laosijiRecommendations.data.v1.';
     const sessionId = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const day = 86400000;
@@ -208,6 +209,48 @@ const laosijiRecommendations = (() => {
         const completed = watchedMarks(data);
         return activeSaved(data).filter(item => !completed.has(item.code)
             || (item.updatedAt || 0) > (completed.get(item.code).updatedAt || 0));
+    }
+
+    function localRecords(kind, data) {
+        if (kind === 'watched') return [...watchedMarks(data).values()];
+        if (kind === 'rated') return (data.review || []).filter(item => item.stars >= 1 && item.stars <= 5);
+        return pendingSaved(data);
+    }
+
+    function publishRecordChange() {
+        try { GM_setValue(recordsKey, {epoch:config().epoch, id:crypto.randomUUID?.() || sessionId + Math.random()}); }
+        catch { /* Focus-based refresh remains available if sending the signal fails. */ }
+    }
+
+    function clearExplicitPreferences(epoch) {
+        const selected = [];
+        const cleared = [];
+        try {
+            const prefix = dataPrefix + epoch + '.';
+            for (const key of GM_listValues()) {
+                if (!key.startsWith(prefix)) continue;
+                const [type] = key.slice(prefix.length).split('.', 1);
+                if (!['tag','actorPreference','list','feedback'].includes(type)) continue;
+                const value = GM_getValue(key, null);
+                if (!value || type === 'list' && !value.manual
+                    || type === 'feedback' && !['more','dismiss'].includes(value.action)) continue;
+                selected.push([key,value]);
+            }
+            for (const [key,value] of selected) {
+                if (config().epoch !== epoch) throw new Error('changed settings');
+                if (JSON.stringify(GM_getValue(key, null)) !== JSON.stringify(value)) continue;
+                GM_deleteValue(key);
+                cleared.push([key,value]);
+            }
+            return {count:cleared.length};
+        } catch {
+            let partial = false;
+            for (const [key,value] of cleared) {
+                try { if (!GM_getValue(key, null)) GM_setValue(key,value); }
+                catch { partial = true; }
+            }
+            return {failed:true,partial};
+        }
     }
 
     function actorName(value) {
@@ -747,6 +790,7 @@ const laosijiRecommendations = (() => {
                 delete status.dataset.error;
                 status.textContent = value ? '已保存' : '已清除';
                 update();
+                publishRecordChange();
                 if (window.dispatchEvent && typeof CustomEvent === 'function') {
                     window.dispatchEvent(new CustomEvent('laosiji-preview-rating-change', {detail:code}));
                 }
@@ -768,7 +812,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, actorPreferences, mergeActorGenders, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, actorPreferences, mergeActorGenders, recordsKey, publishRecordChange, clearExplicitPreferences, localRecords, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();

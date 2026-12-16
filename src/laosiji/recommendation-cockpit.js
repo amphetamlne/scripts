@@ -2080,6 +2080,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             const focus = model.browseOptions().arrows && current ? get('picture') : get('close');
             focus.focus({ preventScroll: true });
         },
+        resetPreviewCache() {
+            close();
+            trimWindow(true);
+            imageCache.clear();
+            progressByWork.clear();
+            pending.clear();
+        },
         syncPreviewOptions() {
             if (root.hidden) return;
             cleanCardReads?.();
