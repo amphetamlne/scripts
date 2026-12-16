@@ -4,8 +4,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     root.hidden = true;
     root.innerHTML = `
         <style>
+        #laosiji-recommendation-cockpit {
+            --cockpit-bg:#0e1116;--cockpit-panel:#151a21;--cockpit-raised:#1c242d;--cockpit-line:#313c48;
+            --cockpit-muted:#a9b5c4;--cockpit-accent:#9be6cd;--cockpit-focus:#b7f7e1;
+            color-scheme:dark;font:14px/1.45 system-ui,-apple-system,"Microsoft YaHei",sans-serif;
+        }
         #laosiji-recommendation-cockpit[hidden],#laosiji-recommendation-cockpit [hidden]{display:none!important}
-        #laosiji-recommendation-cockpit{position:fixed;inset:0;z-index:10000090;background:#11151b;color:#edf1f6;
+        #laosiji-recommendation-cockpit{position:fixed;inset:0;z-index:10000090;background:var(--cockpit-bg);color:#eef2f7;
             display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;overflow:auto;padding:clamp(10px,2.5vw,32px);gap:10px}
         #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) {
             grid-template: "head head" auto "media info" minmax(0,1fr) "foot foot" auto / minmax(0,1fr) clamp(210px,20vw,320px);
@@ -142,16 +147,95 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             }
             #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"])[data-info="auto"] .rec-cockpit-info {display:none}
         }
+        #laosiji-recommendation-cockpit header {box-sizing:border-box;padding:0 2px 2px;flex-wrap:nowrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-heading {display:flex;min-width:0;align-items:center;gap:9px}
+        #laosiji-recommendation-cockpit .rec-cockpit-heading-label {color:var(--cockpit-muted);font-size:12px;white-space:nowrap}
+        #laosiji-recommendation-cockpit [data-cockpit="header-code"] {font-size:1.05rem;font-weight:680;letter-spacing:.025em;
+            color:#f4f8fd;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        #laosiji-recommendation-cockpit [data-cockpit="context"] {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+            padding-inline-start:9px;border-inline-start:1px solid var(--cockpit-line);max-width:17ch}
+        #laosiji-recommendation-cockpit .rec-cockpit-modes {background:var(--cockpit-panel);border:1px solid var(--cockpit-line);
+            padding:3px;border-radius:10px;gap:2px;flex-wrap:nowrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-session {flex-shrink:0;flex-wrap:nowrap}
+        #laosiji-recommendation-cockpit button,#laosiji-recommendation-cockpit .button {
+            background:var(--cockpit-panel);border-color:var(--cockpit-line);border-radius:7px;
+            font-weight:520;box-shadow:none;white-space:nowrap
+        }
+        #laosiji-recommendation-cockpit :is(button,.button):not(:disabled):hover {background:var(--cockpit-raised);border-color:#566577}
+        #laosiji-recommendation-cockpit :is(button,.button,summary):focus-visible {outline:2px solid var(--cockpit-focus);outline-offset:2px}
+        #laosiji-recommendation-cockpit .rec-cockpit-modes button {min-height:28px;border-color:transparent;background:transparent}
+        #laosiji-recommendation-cockpit .rec-cockpit-modes button[aria-pressed="true"] {
+            background:#253932;color:var(--cockpit-accent);border-color:#426559
+        }
+        #laosiji-recommendation-cockpit [data-cockpit="progress"] {padding:4px 8px;min-width:0;
+            border-radius:6px;color:#dce5ee;background:#19212a;font-variant-numeric:tabular-nums;font-weight:620;white-space:nowrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-media {box-sizing:border-box;border-radius:11px;
+            border-color:var(--cockpit-line);background:#07090c}
+        #laosiji-recommendation-cockpit [data-cockpit="media-actions"] {box-sizing:border-box;min-height:27px;
+            justify-content:center;background:#13181f;border-top:1px solid #242e3a;color:var(--cockpit-muted)}
+        #laosiji-recommendation-cockpit [data-cockpit="media-actions"] button {min-height:25px;font-size:12px}
+        #laosiji-recommendation-cockpit .rec-cockpit-info {border-radius:11px;background:var(--cockpit-panel);
+            border:1px solid var(--cockpit-line);padding:11px;gap:10px}
+        #laosiji-recommendation-cockpit .rec-cockpit-info h2 {line-height:1.36;letter-spacing:.01em}
+        #laosiji-recommendation-cockpit .rec-cockpit-info h2 ~ small:not(:empty) {display:block;margin-top:3px}
+        #laosiji-recommendation-cockpit small {color:var(--cockpit-muted)}
+        #laosiji-recommendation-cockpit footer {justify-content:stretch;box-sizing:border-box}
+        #laosiji-recommendation-cockpit footer>.rec-cockpit-footer-bar {width:100%;box-sizing:border-box;min-width:0;
+            justify-content:flex-start;gap:4px 9px;padding:3px 6px;background:var(--cockpit-panel);
+            border:1px solid var(--cockpit-line);border-radius:10px}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar .rec-cockpit-tools {padding:1px 0}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar .rec-cockpit-footer-nav {margin-inline-start:auto}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar button:not([data-cockpit="next"]),
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar a.button {min-height:29px}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar [data-cockpit="next"]:not(:disabled) {
+            min-height:29px;background:#9be6cd;color:#102923;border-color:#b4f6df;font-weight:700
+        }
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-strip {flex:1 0 100%;box-sizing:border-box;gap:7px;
+            justify-content:flex-start;border-bottom:1px solid #283240;padding:1px 0 3px}
+        #laosiji-recommendation-cockpit .rec-cockpit-tag-control summary {border-radius:6px;color:#cee2ec;white-space:nowrap}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar [data-cockpit="rating"] {flex:0 1 auto}
+        #laosiji-recommendation-cockpit .rec-cockpit-footer-bar .laosiji-cover-rating {min-width:0;flex-wrap:wrap}
+        #laosiji-recommendation-cockpit footer>[data-cockpit="feedback-line"] {position:absolute;bottom:calc(100% + 5px);
+            left:50%;transform:translateX(-50%);width:max-content;max-width:100%;z-index:2;
+            background:var(--cockpit-raised);border-color:#485b6a;border-radius:8px;box-sizing:border-box;padding:5px 8px}
+        @media(max-width:1100px) {
+            #laosiji-recommendation-cockpit [data-cockpit="context"] {display:none}
+        }
+        @media(max-width:800px) {
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) {
+                padding-block:6px;row-gap:5px
+            }
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) header {
+                grid-template:"label session" auto "modes modes" auto/minmax(0,1fr) auto;align-items:center;gap:3px 6px
+            }
+            #laosiji-recommendation-cockpit:is([data-mode="preview"],[data-mode="card"],[data-mode="tools"]) header>.rec-cockpit-heading {
+                grid-area:label;display:flex
+            }
+            #laosiji-recommendation-cockpit .rec-cockpit-heading-label {display:none}
+            #laosiji-recommendation-cockpit .rec-cockpit-modes {grid-area:modes;justify-self:start;max-width:100%;flex-wrap:wrap}
+            #laosiji-recommendation-cockpit .rec-cockpit-session {grid-area:session;justify-self:end}
+            #laosiji-recommendation-cockpit .rec-cockpit-session button {min-height:29px}
+            #laosiji-recommendation-cockpit [data-cockpit="media-actions"] {min-height:24px}
+
+            #laosiji-recommendation-cockpit footer>.rec-cockpit-footer-bar {justify-content:flex-start;gap:3px 5px}
+            #laosiji-recommendation-cockpit .rec-cockpit-tag-strip {gap:4px}
+            #laosiji-recommendation-cockpit [data-cockpit="quick-tags"] > button:nth-of-type(n+3) {display:none}
+            #laosiji-recommendation-cockpit [data-cockpit="quick-tags"] > button {max-width:21vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        }
         </style>
         <header>
-            <div class="rec-cockpit-heading"><strong>浏览驾驶舱</strong><br><small data-cockpit="context"></small></div>
-            <div class="rec-cockpit-nav" role="group" aria-label="显示方式">
+            <div class="rec-cockpit-heading">
+                <span class="rec-cockpit-heading-label">浏览驾驶舱</span>
+                <strong data-cockpit="header-code"></strong>
+                <small data-cockpit="context"></small>
+            </div>
+            <div class="rec-cockpit-nav rec-cockpit-modes" role="group" aria-label="显示方式">
                 <button data-cockpit="mode-preview" type="button" aria-pressed="false">三源预览</button>
                 <button data-cockpit="mode-card" type="button" aria-pressed="true">卡片</button>
                 <button data-cockpit="mode-tools" type="button" aria-pressed="false" hidden>站内工具</button>
                 <button data-cockpit="info-toggle" type="button" aria-controls="laosiji-cockpit-info" aria-expanded="false" hidden>显示作品信息</button>
             </div>
-            <div class="rec-cockpit-nav" aria-label="作品导航">
+            <div class="rec-cockpit-nav rec-cockpit-session" aria-label="作品导航">
                 <output data-cockpit="progress" aria-label="作品进度"></output>
                 <details class="rec-cockpit-keyhelp" data-cockpit="keys-help">
                     <summary>键盘</summary>
@@ -202,6 +286,18 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         </aside>
         <footer>
             <div class="rec-cockpit-footer-bar">
+                <div class="rec-cockpit-tag-strip" data-cockpit="tag-strip" hidden>
+                    <div data-cockpit="quick-tags" class="laosiji-list-tags" aria-label="部分类别"></div>
+                    <details class="rec-cockpit-tag-control" data-cockpit="tag-controls">
+                        <summary data-cockpit="tag-toggle" aria-keyshortcuts="T">全部类别</summary>
+                        <div class="rec-cockpit-tag-panel">
+                            <p>按标签选择偏好；聚焦后可按 + 感兴趣、− 不感兴趣、0 取消。</p>
+                            <div data-cockpit="tags" class="laosiji-list-tags" aria-label="本片标签"></div>
+                            <button type="button" data-cockpit="read-tags" hidden>读取本片标签</button>
+                            <small data-cockpit="tag-status" role="status"></small>
+                        </div>
+                    </details>
+                </div>
                 <div class="rec-cockpit-tools rec-cockpit-feedback" role="group" aria-label="作品反馈">
                     <button data-cockpit="save" type="button" aria-keyshortcuts="Space" aria-pressed="false">加入待看</button>
                     <button data-cockpit="like" type="button" aria-keyshortcuts="Enter" aria-pressed="false">多推类似</button>
@@ -219,18 +315,6 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                     <button data-cockpit="end-return" type="button" hidden>返回原处</button>
                 </div>
                 <div data-cockpit="rating"></div>
-                <div class="rec-cockpit-tag-strip" data-cockpit="tag-strip" hidden>
-                    <div data-cockpit="quick-tags" class="laosiji-list-tags" aria-label="部分类别"></div>
-                    <details class="rec-cockpit-tag-control" data-cockpit="tag-controls">
-                        <summary data-cockpit="tag-toggle" aria-keyshortcuts="T">全部类别</summary>
-                        <div class="rec-cockpit-tag-panel">
-                            <p>按标签选择偏好；聚焦后可按 + 感兴趣、− 不感兴趣、0 取消。</p>
-                            <div data-cockpit="tags" class="laosiji-list-tags" aria-label="本片标签"></div>
-                            <button type="button" data-cockpit="read-tags" hidden>读取本片标签</button>
-                            <small data-cockpit="tag-status" role="status"></small>
-                        </div>
-                    </details>
-                </div>
             </div>
             <div class="rec-cockpit-tools" data-cockpit="feedback-line" hidden>
                 <small data-cockpit="feedback-status" role="status" aria-live="polite"></small>
@@ -1083,6 +1167,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         get('wheel-tip').textContent = hints.join(' · ');
         get('wheel-tip').hidden = !work || mode === 'tools' || !hints.length;
         get('preview').textContent = !work ? '' : mode === 'preview' ? '三源预览已优先排队…' : '点「三源预览」看这部的图';
+        get('header-code').textContent = work?.code || '浏览驾驶舱';
         get('title').textContent = work ? `${work.code} ${work.title || ''}` : '';
         const categories = decorateCard ? [] : model.categoryNames(work?.tags || []).slice(0, 3);
         get('categories').textContent = categories.length ? categories.join(' · ') + '　' : '';

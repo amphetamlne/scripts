@@ -492,6 +492,11 @@ async function run(browser) {
     await picture.locator('img').evaluate(img => img.decode());
     const wide = await picture.boundingBox();
     assert.ok(wide.width > 1450 && wide.height > 700, JSON.stringify(wide));
+    assert.match(await cockpit.locator('header [data-cockpit="header-code"]').textContent(),/^TEST-/);
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'cockpit-desktop.png')
+    });
+
     await picture.evaluate(view => { view.scrollTop = 300; });
     assert.equal(await picture.evaluate(view => view.scrollTop), 300);
     assert.equal(await cockpit.evaluate(modal => modal.scrollTop), 0);
@@ -504,7 +509,16 @@ async function run(browser) {
     assert.ok((await picture.boundingBox()).width > 360);
     await infoToggle.click();
     assert.equal(await info.isVisible(), false);
-    assert.ok((await picture.boundingBox()).height > 550);
+    const mobileStage = await picture.boundingBox();
+    assert.ok(mobileStage.height > 550, JSON.stringify(mobileStage));
+    const mobileBar = await cockpit.locator('.rec-cockpit-footer-bar').boundingBox();
+    assert.ok(mobileBar.x >= 0 && mobileBar.x+mobileBar.width <= 391);
+    assert.ok(mobileBar.y+mobileBar.height <= 801);
+    assert.equal(await cockpit.locator('header [data-cockpit="header-code"]').isVisible(),true);
+    assert.equal(await cockpit.locator('[data-cockpit="save"]').isVisible(),true);
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'cockpit-mobile.png')
+    });
     await infoToggle.click();
     assert.equal(await info.isVisible(), true);
     assert.ok((await info.boundingBox()).width <= 390);
@@ -730,6 +744,13 @@ async function run(browser) {
     await profile.selectOption('saveData');
     assert.equal(await homeClick.isChecked(),true);
     await preferences.getByText(/仍可手动打开预览和读取类别/).waitFor();
+    const changePreview = preferences.getByRole('list',{name:'方案将修改的选项'});
+    await changePreview.getByText('驾驶舱默认画面：三源预览 → 卡片',{exact:true}).waitFor();
+    assert.equal(await changePreview.getByText(/预热窗口/).count(),0);
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'settings.png')
+    });
+
     await applyProfile.click();
     assert.equal(await homeClick.isChecked(),false);
     assert.equal(await taste.isChecked(),false);

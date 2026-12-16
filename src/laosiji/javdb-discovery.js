@@ -47,7 +47,32 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             .laosiji-browse-settings .laosiji-preset-actions {display:flex;flex-wrap:wrap;gap:6px}
             .laosiji-browse-settings label {display:flex;align-items:center;gap:8px;margin:7px 0}
             .laosiji-browse-settings input,.laosiji-browse-settings select {min-width:auto}
-            .laosiji-browse-settings footer {display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+            .laosiji-browse-settings {
+                --settings-line:#35414f;--settings-muted:#aab7c5;--settings-panel:#171e26;
+                color-scheme:dark;background:#10151b;border-color:#465564;border-radius:14px;padding:16px;
+                box-shadow:0 18px 65px #0008;font:14px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif
+            }
+            .laosiji-browse-settings h2 {font-size:1.18rem;letter-spacing:.015em}
+            .laosiji-browse-settings fieldset {margin:10px 0;padding:8px 10px 10px;
+                border:1px solid var(--settings-line);background:var(--settings-panel);border-radius:9px;min-inline-size:0}
+            .laosiji-browse-settings fieldset p {margin:5px 0;color:var(--settings-muted)}
+            .laosiji-browse-settings label {gap:8px;margin:4px 0;padding:3px 0}
+            .laosiji-browse-settings button,.laosiji-browse-settings select {border:1px solid #495b6a;border-radius:6px;
+                background:#1d2832;color:#edf5fb;padding:4px 8px;max-width:100%}
+            .laosiji-browse-settings input[type="checkbox"] {accent-color:#9be6cd}
+            .laosiji-browse-settings :focus-visible {outline:2px solid #b7f7e1;outline-offset:2px}
+            .laosiji-browse-settings button:disabled {opacity:.45}
+            .laosiji-browse-settings [data-scheme-apply]:not(:disabled) {background:#9be6cd;color:#122b24;border-color:#9be6cd;font-weight:700}
+            .laosiji-browse-settings .laosiji-scheme-changes {margin:6px 0 8px;padding-inline-start:1.25rem;color:#d8e8f2}
+            .laosiji-browse-settings .laosiji-settings-note {margin:0;color:var(--settings-muted)}
+            .laosiji-browse-settings footer {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;
+                border-top:1px solid var(--settings-line);justify-content:flex-end}
+            #laosiji-recommendations .laosiji-local-record-bar {gap:8px;padding:6px 8px;border:1px solid #77889a55;border-radius:8px;
+                background:#6c859211}
+            #laosiji-recommendations .laosiji-local-record-bar label {display:flex;align-items:center;gap:5px}
+            #laosiji-recommendations .laosiji-local-record-bar input {border:1px solid #77889a88;border-radius:6px;
+                color:inherit;background:transparent;padding:4px 7px}
+            #laosiji-recommendations .laosiji-local-record-bar input::placeholder {color:inherit;opacity:.65}
             #laosiji-recommendations .laosiji-workbench-tabs {display:flex;align-items:center;gap:6px;
                 flex-wrap:wrap;margin:.5rem 0;padding-bottom:5px;border-bottom:1px solid #8885}
             #laosiji-recommendations [data-rec="local-record-filters"][hidden] {display:none!important}
@@ -198,7 +223,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             <button type="button" class="button is-small laosiji-rec-action" data-rec="empty-next" hidden></button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="undo" hidden>撤销</button>
         </div>
-        <div class="laosiji-workbench-tabs" data-rec="local-record-filters" hidden>
+        <div class="laosiji-workbench-tabs laosiji-local-record-bar" data-rec="local-record-filters" hidden>
             <label>记录 <select data-rec="record-kind" aria-label="本机记录类型">
                 <option value="pending">待看</option><option value="watched">已看</option><option value="rated">已评分</option>
             </select></label>
@@ -1793,6 +1818,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         title.textContent = '浏览与推荐设置';
         const note = document.createElement('p');
         note.textContent = '收藏、已看和黑名单仍由资源管理维护。即使关闭收藏信号，黑名单及已看仍不会进推荐；待看只保存本机，不等同站点收藏。';
+        note.className = 'laosiji-settings-note';
+        const governance = document.createElement('fieldset');
+        const governanceTitle = document.createElement('legend');
+        governanceTitle.textContent = '记录与隐私';
+        governance.append(governanceTitle, note);
         const groups = document.createDocumentFragment();
         const presets = document.createElement('fieldset');
         const presetsTitle = document.createElement('legend');
@@ -1807,6 +1837,12 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         selectLabel.append(scheme);
         const explanation = document.createElement('p');
         explanation.id = 'laosiji-scheme-effect';
+        const changesList = document.createElement('ul');
+        changesList.className = 'laosiji-scheme-changes';
+        changesList.setAttribute('aria-label', '方案将修改的选项');
+        const optionLabels = new Map(settingsGroups.flatMap(([, fields]) => fields));
+        const pretty = (key, value) => key === 'initialView' ? (value === 'preview' ? '三源预览' : '卡片')
+            : key === 'previewWindow' ? value + ' 张' : value ? '开' : '关';
         scheme.setAttribute('aria-describedby', explanation.id);
         const presetButtons = document.createElement('div');
         presetButtons.className = 'laosiji-preset-actions';
@@ -1837,7 +1873,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             profileLine.textContent = '当前预览方案：' + (schemeLabels[active] || '自定义');
             const picked = scheme.value;
             explanation.textContent = picked ? schemeDetails[picked] : '先看方案会改变什么，再应用。不影响键位、推荐、待看或资源库。';
-            apply.disabled = !picked || picked === active;
+            const changes = Object.entries(model.previewProfiles[picked] || {}).filter(([key,value]) => options[key] !== value);
+            changesList.hidden = !changes.length;
+            changesList.replaceChildren(...changes.map(([key,value]) => {
+                const line = document.createElement('li');
+                line.textContent = (optionLabels.get(key) || key) + '：' + pretty(key, options[key]) + ' → ' + pretty(key, value);
+                return line;
+            }));
+            apply.disabled = !changes.length;
             undo.hidden = !schemeReceipt || schemeReceipt.epoch !== model.config().epoch;
         }
         scheme.onchange = update;
@@ -1870,7 +1913,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             } catch { status.textContent = '未能恢复方案'; }
             update();
         }, presetButtons);
-        presets.append(presetsTitle,profileLine,selectLabel,explanation,presetButtons);
+        apply.setAttribute('data-scheme-apply', '');
+        presets.append(presetsTitle,profileLine,selectLabel,explanation,changesList,presetButtons);
         for (const [section, fields] of settingsGroups) {
             const group = document.createElement('fieldset');
             const legend = document.createElement('legend');
@@ -1910,7 +1954,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         action('关闭', () => panel.close());
         syncSettingsPanel = update;
         panel.addEventListener('close', () => { syncSettingsPanel = undefined; panel.remove(); }, {once:true});
-        panel.append(title, presets, groups, note, status, footer);
+        panel.append(title, presets, groups, governance, status, footer);
         document.body.append(panel);
         update();
         panel.showModal();
