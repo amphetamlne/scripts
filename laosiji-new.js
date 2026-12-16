@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JAV老司机-新
 // @namespace    https://github.com/amphetamlne/scripts
-// @version      3.5.61
+// @version      3.5.62
 // @description  JAV 站点浏览与资源管理增强：统一处理 JavBus、JavDB、JavLibrary 的番号识别、详情页与列表页操作、支持自调整页面布局比例；提供磁力聚合、115 匹配播放、改名与删除操作、115按模板整理；完整正片播放、多画质预告片播放与下载、三源预览图、高清2K封面下载、JavDB 无水印封面、跨站搜索跳转、标题翻译、卡片布局、页面缩放、移动端适配、剧照浏览、瀑布流和 JavDB 评分评价排序；支持 JavBus、JavDB、JavLibrary 分站独立的资源管理中心，管理演员、作品、鉴定记录、黑名单及备份恢复，并为 Sukebei、MissAV、Jable、123AV、Emby 等站点提供快捷入口。
 // @author       ZiPenOk
 // @icon         https://cloudflare-imgbed-5nw.pages.dev/file/1778560196416_laosiji.png
@@ -992,6 +992,7 @@ const laosijiRecommendations = (() => {
             actorNames: names([...(previous?.actorNames || []), ...(work.actorNames || [])]),
             actorIds: names([...(previous?.actorIds || []), ...(work.actorIds || [])]),
             actorLabels: { ...previous?.actorLabels, ...work.actorLabels },
+            actorGenders: mergeActorGenders(previous?.actorGenders, work.actorGenders),
             lists: { ...previous?.lists, ...work.lists },
             charts: { ...previous?.charts, ...work.charts },
             tags: work.tagsAuthoritative ? categoryNames(work.tags || [])
@@ -1052,7 +1053,44 @@ const laosijiRecommendations = (() => {
             || (item.updatedAt || 0) > (completed.get(item.code).updatedAt || 0));
     }
 
-    function actorDiscovery(works, data, {anchor = '', blockedActors = {}} = {}) {
+    function actorName(value) {
+        const name = clean(value);
+        // A label must identify one person, not a profile summary or a cast list.
+        if (!name || /[,，、|｜;；\n\r]|\d[\d,.]*\s*(?:部|作品|影片|videos?|movies?)|(?:男[優优]|女[優优]|演[員员])\s*[:：]?$|^(?:male|female|actor|actress)$/i.test(String(value))) return '';
+        return name;
+    }
+
+    function actorGender(node) {
+        const mark = element => {
+            if (!element) return 0;
+            const female = element.matches?.('.actor-female,.female,[data-gender="female"],[data-sex="female"]');
+            const male = element.matches?.('.actor-male,.male,[data-gender="male"],[data-sex="male"]');
+            return Number(!!female) | (Number(!!male) << 1);
+        };
+        const sibling = node?.nextElementSibling;
+        return mark(node) | mark(node?.querySelector?.('.symbol.female,.symbol.male')) |
+            (sibling?.matches?.('.symbol') ? mark(sibling) : 0);
+    }
+
+    function actorMetadata(node) {
+        if (!node) return {name:'',gender:0};
+        const named = node.querySelector('.actor-section-name,.actor-name,[data-actor-name]');
+        const name = actorName(named?.getAttribute('data-actor-name') || named?.textContent ||
+            node.getAttribute('data-actor-name') || node.textContent || node.querySelector('img')?.alt);
+        return {name,gender:actorGender(node) | actorGender(named)};
+    }
+
+    function mergeActorGenders(...sources) {
+        const merged = new Map();
+        for (const source of sources) {
+            for (const [id, value] of Object.entries(source || {})) {
+                if (value === 1 || value === 2 || value === 3) merged.set(id, (merged.get(id) || 0) | value);
+            }
+        }
+        return Object.fromEntries(merged);
+    }
+
+    function actorDiscovery(works, data, {anchor = '', blockedActors = {}, metadata = new Map(), scope = 'female'} = {}) {
         const profiles = new Map();
         const signals = new Set([
             ...pendingSaved(data).map(item => item.code),
@@ -1065,14 +1103,23 @@ const laosijiRecommendations = (() => {
             const tags = work.tagsAuthoritative ? new Map(categoryNames(work.tags || []).map(label => [categoryKey(label), label])) : new Map();
             for (const id of actors) {
                 if (!/^[a-z0-9_-]{1,40}$/i.test(id) || blockedActors[id]) continue;
-                const known = profiles.get(id) || {id,name:'',works:new Map()};
-                const name = clean(work.actorLabels?.[id]);
+                const known = profiles.get(id) || {id,name:'',gender:0,works:new Map()};
+                const name = actorName(work.actorLabels?.[id]);
+                known.gender |= Number(work.actorGenders?.[id]) & 3;
                 if (name) known.name = name;
                 known.works.set(work.code,tags);
                 profiles.set(id,known);
             }
         }
-        const anchors = [...profiles.values()].filter(item => item.name)
+        for (const [id, info] of metadata) {
+            if (!/^[a-z0-9_-]{1,40}$/i.test(id) || blockedActors[id]) continue;
+            const known = profiles.get(id) || {id,name:'',gender:0,works:new Map()};
+            known.name = actorName(info.name) || known.name;
+            known.gender |= Number(info.gender) & 3;
+            profiles.set(id,known);
+        }
+        const allowed = item => item?.name && (scope === 'all' || item.gender === 1);
+        const anchors = [...profiles.values()].filter(allowed)
             .map(({id,name,works}) => ({id,name,count:works.size}))
             .sort((a,b) => b.count-a.count || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
         const selected = profiles.get(anchor);
@@ -1090,14 +1137,12 @@ const laosijiRecommendations = (() => {
             }
             return {map,count};
         };
-        const similar = [], shared = [], picks = [];
+        const similar = [], picks = [];
         for (const actor of profiles.values()) {
-            if (!actor.name || actor.id === anchor) continue;
+            if (!allowed(actor) || actor.id === anchor) continue;
             const count = actor.works.size;
             if (anchor) {
-                if (!selected) continue;
-                const sharedCount = [...actor.works.keys()].filter(code => selected.works.has(code)).length;
-                if (sharedCount) shared.push({id:actor.id,name:actor.name,count,score:sharedCount});
+                if (!allowed(selected)) continue;
                 const left = summarize([...selected.works].filter(([code])=>!actor.works.has(code)).map(([,tags])=>tags));
                 const right = summarize([...actor.works].filter(([code])=>!selected.works.has(code)).map(([,tags])=>tags));
                 if (left.count < 2 || right.count < 2) continue;
@@ -1124,7 +1169,7 @@ const laosijiRecommendations = (() => {
                 if (score > 0) picks.push({id:actor.id,name:actor.name,count,liked,tags:[...matched].slice(0,3),score});
             }
         }
-        return {anchors,picks:picks.sort(compare).slice(0,8),similar:similar.sort(compare).slice(0,5),shared:shared.sort(compare).slice(0,5)};
+        return {anchors,picks:picks.sort(compare).slice(0,8),similar:similar.sort(compare).slice(0,5)};
     }
 
     function rank(works, library, favorites, data, isBlocked, random = Math.random) {
@@ -1556,7 +1601,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, mergeActorGenders, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();
@@ -4035,7 +4080,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         }
     }
 
-    function readActors(root) {
+    function readActors(root, genders = {}) {
         const actorLabels = {};
         for (const link of root.querySelectorAll('a[href*="/actors/"]')) {
             if (link.closest('.laosiji-list-preferences')) continue;
@@ -4043,8 +4088,10 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
             if (!href) continue;
             const url = new URL(href);
             const id = actorId(url.pathname.match(/^\/actors\/([^/]+)\/?$/)?.[1]);
-            const name = model.clean(link.textContent);
-            if (url.origin === location.origin && id && name && !Object.hasOwn(Object.prototype, id)) actorLabels[id] = name;
+            if (url.origin !== location.origin || !id || Object.hasOwn(Object.prototype, id)) continue;
+            const {name, gender} = model.actorMetadata(link);
+            if (name) actorLabels[id] = name;
+            if (gender) genders[id] = (genders[id] || 0) | gender;
         }
         return actorLabels;
     }
@@ -4561,16 +4608,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations [data-rec="cards"] {min-width:0}
             #laosiji-recommendations .laosiji-actor-picker {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
             #laosiji-recommendations .laosiji-actor-picker select {max-width:100%;color:inherit;background:var(--laosiji-workspace-raised);
-                border:1px solid var(--laosiji-workspace-line);border-radius:7px;padding:4px 6px}
-            #laosiji-recommendations .laosiji-actor-result-group {margin-block:8px}
-            #laosiji-recommendations .laosiji-actor-result-group h3 {font-size:.93rem;margin:0 0 5px;color:inherit}
-            #laosiji-recommendations .laosiji-actor-results {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(145px,100%),1fr));gap:7px}
-            #laosiji-recommendations .laosiji-actor-result {display:block;min-width:0;padding:9px;text-decoration:none;
-                border:1px solid var(--laosiji-workspace-line);border-radius:8px;background:var(--laosiji-workspace-raised)}
-            #laosiji-recommendations .laosiji-actor-result:hover {border-color:var(--laosiji-workspace-accent)}
-            #laosiji-recommendations .laosiji-actor-result strong {display:block;color:var(--laosiji-workspace-accent);overflow-wrap:anywhere}
+                padding:6px 8px;border:1px solid var(--laosiji-workspace-border);border-radius:6px}
+            #laosiji-recommendations .laosiji-actor-picker [aria-pressed="true"] {font-weight:700;outline:1px solid currentColor}
+            #laosiji-recommendations .laosiji-actor-results {display:grid;gap:6px}
+            #laosiji-recommendations .laosiji-actor-result {display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;
+                justify-content:space-between;min-width:0;padding:8px;border:1px solid var(--laosiji-workspace-border);border-radius:8px}
+            #laosiji-recommendations .laosiji-actor-result .actor-summary {flex:1 1 160px;min-width:0}
+            #laosiji-recommendations .laosiji-actor-result .actor-actions {display:flex;flex-wrap:wrap;gap:6px}
+            #laosiji-recommendations .laosiji-actor-result strong {display:block;overflow-wrap:anywhere}
             #laosiji-recommendations .laosiji-actor-result small {display:block;color:var(--laosiji-workspace-muted);line-height:1.4}
-            #laosiji-recommendations .laosiji-actor-result button {margin-top:5px}
 
 
             [data-laosiji-result-filters] {box-sizing:border-box;border:1px solid #76879b55;border-radius:9px;
@@ -4654,10 +4700,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         </div>
         <div data-rec="detail-rating" hidden></div>
         <section data-rec="actor-discovery" hidden aria-label="演员推荐">
-            <div class="laosiji-actor-picker">
-                <label>类似演员 <select data-rec="actor-anchor" aria-label="选一位演员查看类似演员"></select></label>
-                <small data-rec="actor-disclaimer">只用本机已收录作品，不根据外貌排序。</small>
+            <div class="laosiji-actor-picker" role="group" aria-label="演员推荐方式">
+                <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-for-you" aria-pressed="true">为你推荐</button>
+                <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-similar" aria-pressed="false">找类似</button>
+                <label>范围 <select data-rec="actor-scope" aria-label="演员范围">
+                    <option value="female">女演员</option><option value="all">不限</option>
+                </select></label>
             </div>
+            <div class="laosiji-actor-picker" data-rec="actor-reference" hidden>
+                <label>参照演员 <select data-rec="actor-anchor" aria-label="参照演员"></select></label>
+            </div>
+            <h3 data-rec="actor-title"></h3>
             <div data-rec="actor-results"></div>
         </section>
         <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
@@ -4687,7 +4740,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }));
     filters.append(filterStatus);
     const networkSeen = new Set();
-    let view = 'recommended', actorAnchor;
+    let view = 'recommended', actorMode = 'picks', actorAnchor = '', actorScope = 'female';
     const boardIntentKey = 'laosijiCockpitBoardIntent.v1';
     let autoBoardEntry;
     const pendingResumeKey = 'laosijiRecommendations.pendingResume.v1';
@@ -4827,10 +4880,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const titleNode = card.querySelector('.javdb-card-headline, .video-title, .javdb-card-title');
         const title = model.clean(titleNode?.querySelector('.javdb-card-title-text')?.textContent || titleNode?.textContent);
         const image = card.querySelector('.cover img, img:not(.laosiji-list-preferences img)');
-        const actors = cardMetadata.readActors(card);
+        const genders = {};
+        const actors = cardMetadata.readActors(card, genders);
         const actorLabels = { ...metadata.actorLabels, ...actors };
         return {
-            ...metadata, actorLabels,
+            ...metadata, actorLabels, actorGenders: model.mergeActorGenders(metadata.actorGenders, genders),
             actorNames: model.names([...(metadata.actorNames || []), ...Object.values(actors)]),
             actorIds: model.names([...(metadata.actorIds || []), ...Object.keys(actors)]),
             tags: model.categoryNames([...(metadata.tags || []), ...model.categories(card).map(anchor => anchor.textContent)]),
@@ -4847,12 +4901,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (group === 'lists' && /^[A-Za-z0-9_-]+$/.test(id || '') && name) {
             current.list = { id, title: name };
         }
-        if (group === 'actors' && id) {
+        if (group === 'actors' && /^[a-z0-9_-]{1,40}$/i.test(id || '')) {
             current.actorIds = [id];
-            if (name) {
-                current.actorNames = [name];
-                current.actorLabels = { [id]: name };
+            const profile = model.actorMetadata(document.querySelector('.actor-section-name, .actor-name'));
+            if (profile.name) {
+                current.actorNames = [profile.name];
+                current.actorLabels = { [id]: profile.name };
             }
+            if (profile.gender) current.actorGenders = { [id]: profile.gender };
         }
         if (group === 'series' && id && name) current.series = name;
         if (group === 'makers' && id && name) current.maker = name;
@@ -4936,7 +4992,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (!panel) return null;
         const code = model.workCode(doc === document ? detailCode() : panelCode?.(panel) || fallbackCode || getCode(panel));
         if (!code) return null;
-        const actorLabels = cardMetadata.readActors(panel);
+        const actorGenders = {};
+        const actorLabels = cardMetadata.readActors(panel, actorGenders);
         const genreLinks = model.categories(panel);
         const title = doc.querySelector('meta[property="og:title"]')?.content || doc.querySelector('.title.is-4, h1, h2.title')?.textContent;
         return {
@@ -4944,7 +5001,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             cover: model.absoluteUrl(doc.querySelector('meta[property="og:image"]')?.content, url),
             actorNames: model.names(Object.values(actorLabels)),
             actorIds: Object.keys(actorLabels),
-            actorLabels,
+            actorLabels, actorGenders,
             tags: model.categoryNames(genreLinks.map(anchor => anchor.textContent)),
             tagsAuthoritative: genreLinks.length > 0,
             detailFacts: readDetailFacts(panel),
@@ -5764,63 +5821,95 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
 
     function renderActorDiscovery(works, data, state) {
-        const nativeHere = new Map();
+        const metadata = new Map();
+        function add(id, profile) {
+            if (!id || !profile.name && !profile.gender) return;
+            const previous = metadata.get(id);
+            metadata.set(id, {name:profile.name || previous?.name, gender:profile.gender | (previous?.gender || 0)});
+        }
         for (const node of document.querySelectorAll('a[href*="/actors/"]')) {
-            if (shelf.contains(node)) continue;
+            if (shelf.contains(node) || node.closest('.laosiji-list-preferences')) continue;
             if (!URL.canParse(node.href, location.href)) continue;
             const url = new URL(node.href, location.href);
             const id = url.origin === location.origin && /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(url.pathname)?.[1];
-            const name = model.clean(node.textContent || node.querySelector('img')?.alt);
-            if (id && name && !state.blacklist?.actors?.[id]) nativeHere.set(id, name);
-            if (nativeHere.size >= 60) break;
+            if (id) add(id, model.actorMetadata(node));
         }
+        const current = readListContext();
+        const currentId = current.actorIds?.[0];
+        add(currentId, {name:current.actorLabels?.[currentId], gender:current.actorGenders?.[currentId] || 0});
         const eligible = new Map([...works].filter(([, work]) => !resource.isWorkBlacklisted(work, state)));
-        if (actorAnchor === undefined) actorAnchor = /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(location.pathname)?.[1] || '';
-        const result = model.actorDiscovery(eligible, data, {anchor:actorAnchor,blockedActors:state.blacklist?.actors});
-        const choices = new Map(result.anchors.map(({id,name})=>[id,name]));
-        for (const [id,name] of nativeHere) if (!choices.has(id)) choices.set(id,name);
+        const options = {blockedActors:state.blacklist?.actors, metadata, scope:actorScope};
+        const result = model.actorDiscovery(eligible, data, options);
+        const similarMode = actorMode === 'similar';
+        const choices = new Map(result.anchors.map(({id,name}) => [id,name]));
+        if (!choices.has(actorAnchor)) actorAnchor = '';
         const select = get('actor-anchor');
-        if (actorAnchor && !choices.has(actorAnchor)) choices.set(actorAnchor, '当前演员');
         const signature = JSON.stringify([...choices]);
         if (select.dataset.signature !== signature) {
-            select.replaceChildren(...[['','按我的偏好推荐'], ...[...choices].slice(0,80)].map(([id,name])=>{
-                const option = document.createElement('option'); option.value=id; option.textContent=name; return option;
+            select.replaceChildren(...[['','选择参照演员'], ...choices].map(([id,name]) => {
+                const option = document.createElement('option');
+                option.value = id;
+                option.textContent = name;
+                return option;
             }));
-            if (actorAnchor && ![...select.options].some(option=>option.value===actorAnchor)) {
-                const option=document.createElement('option'); option.value=actorAnchor; option.textContent=choices.get(actorAnchor); select.append(option);
-            }
             select.dataset.signature = signature;
         }
         select.value = actorAnchor;
+        select.disabled = choices.size === 0;
+        get('actor-reference').hidden = !similarMode;
+        get('actor-for-you').setAttribute('aria-pressed', String(!similarMode));
+        get('actor-similar').setAttribute('aria-pressed', String(similarMode));
+        get('actor-scope').value = actorScope;
+        get('actor-title').textContent = similarMode ? (actorAnchor ? '类似于 ' + choices.get(actorAnchor) : '找类似演员') : '为你推荐';
+        const results = similarMode
+            ? (actorAnchor ? model.actorDiscovery(eligible, data, {...options,anchor:actorAnchor}).similar : [])
+            : result.picks;
         const host = get('actor-results');
-        const groups = actorAnchor ? [['类似演员',result.similar,item=>`相似类别：${item.tags.join('、')} · 独立样本 ${item.anchorSample}/${item.sample} 部`],
-            ['共同出演（不等于相似）',result.shared,item=>`共同出演 ${item.score} 部 · 本机记录`]]
-            : [['按你的偏好推荐',result.picks,item=>[
-                item.liked ? `有 ${item.liked} 部你加入待看、点过多推或给过高分` : '',
-                item.tags.length ? `匹配类别：${item.tags.join('、')}` : '',
-            ].filter(Boolean).join(' · ')],
-            ['本页演员（站内列表）',[...nativeHere].filter(([id])=>!result.picks.some(item=>item.id===id)).slice(0,12).map(([id,name])=>({id,name})),()=> '打开站内作品页']];
-        host.replaceChildren(...groups.filter(([,items])=>items.length).map(([title,items,describe])=>{
-            const section=document.createElement('section');
-            section.className='laosiji-actor-result-group';
-            const heading=document.createElement('h3'); heading.textContent=title;
-            const grid=document.createElement('div');grid.className='laosiji-actor-results';
-            grid.append(...items.map(item=>{
-                const card=document.createElement('article');card.className='laosiji-actor-result';
-                const link=document.createElement('a');
-                link.href=new URL('/actors/'+encodeURIComponent(item.id),location.origin).href;
-                const name=document.createElement('strong');name.textContent=item.name;
-                const reason=document.createElement('small');reason.textContent=describe(item);
-                const similar=document.createElement('button');similar.type='button';similar.className='button is-small laosiji-rec-action';
-                similar.textContent='看类似';similar.setAttribute('aria-label','查看类似演员：'+item.name);
-                similar.onclick=()=>{actorAnchor=item.id;render();select.focus({preventScroll:true});};
-                link.append(name);card.append(link,reason,similar);return card;
+        host.className = 'laosiji-actor-results';
+        const resultKey = JSON.stringify([similarMode, results]);
+        if (host.dataset.signature !== resultKey) {
+            host.dataset.signature = resultKey;
+            host.replaceChildren(...results.map(item => {
+                const card = document.createElement('article');
+                card.className = 'laosiji-actor-result';
+                const summary = document.createElement('div');
+                summary.className = 'actor-summary';
+                const name = document.createElement('strong');
+                name.textContent = item.name;
+                const reason = document.createElement('small');
+                reason.textContent = similarMode
+                    ? `相似类别：${item.tags.join('、')} · 独立样本 ${item.anchorSample}/${item.sample} 部`
+                    : [item.liked ? `${item.liked} 部作品有你的主动反馈` : '',
+                        item.tags.length ? `匹配偏好：${item.tags.join('、')}` : ''].filter(Boolean).join(' · ');
+                summary.append(name,reason);
+                const actions = document.createElement('div');
+                actions.className = 'actor-actions';
+                const link = document.createElement('a');
+                link.className = 'button is-small is-primary';
+                link.href = new URL('/actors/' + encodeURIComponent(item.id), location.origin).href;
+                link.textContent = '看作品';
+                link.setAttribute('aria-label', '看作品：' + item.name);
+                const similar = document.createElement('button');
+                similar.type = 'button';
+                similar.className = 'button is-small laosiji-rec-action';
+                similar.textContent = '找类似';
+                similar.setAttribute('aria-label', '找类似：' + item.name);
+                similar.onclick = () => {
+                    actorAnchor = item.id;
+                    actorMode = 'similar';
+                    render();
+                    select.focus({preventScroll:true});
+                };
+                actions.append(link,similar);
+                card.append(summary,actions);
+                return card;
             }));
-            section.append(heading,grid);return section;
-        }));
-        get('status').textContent = actorAnchor && !result.similar.length
-            ? '类似演员样本不足：至少需要双方各两部独立、已确认类别的作品。'
-            : !actorAnchor && !result.picks.length ? '还没有足够的本机偏好记录；本页演员不是个性化推荐。' : '';
+        }
+        get('status').textContent = results.length ? '' : similarMode
+            ? actorAnchor ? '类似演员样本不足。双方各需要至少两部独立且类别已确认的作品。'
+                : choices.size ? '先选一位参照演员。' : '当前范围没有可选的参照演员。可手动选「不限」。'
+            : actorScope === 'female' ? '暂无性别已确认且匹配偏好的女演员。资料不明时可手动选「不限」。'
+                : '本机还没有足够的偏好记录。加入待看、给作品评分或选择感兴趣的类别后再来看看。';
     }
 
     function matchesLocalRecord(work, input) {
@@ -5897,7 +5986,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         syncListPreference(current, epoch);
         const entries = (home ? ordinary : [...document.querySelectorAll('#recommend-container .item')])
             .map(card => [card, readCard(card, location.href, current && home ? {
-                actorIds: current.actorIds, actorNames: current.actorNames, actorLabels: current.actorLabels,
+                actorIds: current.actorIds, actorNames: current.actorNames, actorLabels: current.actorLabels, actorGenders: current.actorGenders,
                 tags: current.tags, series: current.series, maker: current.maker,
                 lists: current.list ? { [current.list.id]: current.list.title } : undefined,
             } : {})]);
@@ -6486,6 +6575,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
     get('recommended').onclick = () => switchView('recommended');
     get('actor-discover').onclick = () => switchView('actors');
+    get('actor-for-you').onclick = () => { actorMode = 'picks'; actorAnchor = ''; render(); };
+    get('actor-similar').onclick = () => { actorMode = 'similar'; render(); };
+    get('actor-scope').onchange = () => { actorScope = get('actor-scope').value === 'all' ? 'all' : 'female'; render(); };
     get('actor-anchor').onchange = () => { actorAnchor = get('actor-anchor').value; render(); };
     get('saved').onclick = () => switchView('saved');
     get('record-kind').onchange = render;
@@ -7668,7 +7760,7 @@ const laosijiSubtitleOverlay = (() => {
     };
 })();
 
-if (!laosijiSubtitleEmbedKind(location) && location.origin !== "https://115vod.com") (()=>{var Kc=Object.defineProperty;var n=(e,t)=>Kc(e,"name",{value:t,configurable:!0});const di=/(?:^|\.)(?:javbus\.com|dmmsee\.casa|busfan\.casa|busdmm\.casa)$/i,ui=/(?:^|\.)javdb\d*\.com$/i,pi=/(?:^|\.)(?:javlibrary|javlib|r86m|s87n|f101w|c99i|y94i|e100k)\.com$/i,La="ltxlib.dpdns.org",Tl=/(?:^|\.)ltxlib\.dpdns\.org$/i,co=n(e=>typeof e=="number"&&e===e&&e!==1/0&&e!==-1/0,"numberIsFinite");try{typeof Number.isFinite!="function"&&(Number.isFinite=co)}catch{}function da(e=location.hostname){return di.test(String(e||""))}n(da,"isJavBusHost");function zt(e=location.hostname){return ui.test(String(e||""))}n(zt,"isJavDbHost");function oa(e=location.hostname){return pi.test(String(e||""))}n(oa,"isJavLibraryHost");function br(e=location.hostname){return Tl.test(String(e||""))}n(br,"isLtxlibHost");function Gc(e=location.href){try{const t=new URL(e,location.href);if(!zt(t.hostname)||t.pathname.replace(/\/+$/,"")!=="/search_advanced")return"";const a=t.searchParams;return a.get("laosiji_content")==="reviews"?"content":a.get("laosiji_123av_fc2")?"123av":""}catch{return""}}n(Gc,"getJavdbCustomAdvancedSearchKind");function Ri(e){return Gc(e)==="content"}n(Ri,"isJavdbCustomSpaUrl");function Er(e=location.href){try{const t=new URL(e,location.href);return!zt(t.hostname)&&!da(t.hostname)&&!oa(t.hostname)?!1:t.searchParams.get("laosiji_123av_fc2")==="1"}catch{return!1}}n(Er,"is123AvFc2SpaUrl");function Fs(e){return Ri(e)||Er(e)}n(Fs,"isCustomSpaUrl");const vs="3.5.61",ql=!1,Yc=!0,ys="__aggregate_all__",Xc=86,Zc=100,Qc=2560,vi=n(()=>{const e=Math.max(window.screen?.width||0,window.screen?.height||0);return e&&e<Qc?Zc:Xc},"getPageZoomDefault"),Io=6,Ro=20,_a=50,Pl=10,Hs=4e3,Q={},Ml=n(e=>typeof e.def=="function"?e.def():e.def,"resolveCfgDefault"),ed=n((e,t)=>{const a=Ml(t),r=parseInt(e,10),o=co(r)?r:a;return Math.min(t.max,Math.max(t.min,o))},"clampCfgNumber"),Js=n((e,t)=>t.normalize?t.normalize(e):t.bool?!!e:co(t.min)&&co(t.max)?ed(e,t):e,"normalizeCfgValue"),zi=[{key:"threeSites",label:"三大站",cfgKey:"jumpShowThreeSites"},{key:"magnet",label:"磁力搜索",cfgKey:"jumpShowMagnet"},{key:"database",label:"资料库",cfgKey:"jumpShowDatabase"},{key:"video",label:"视频站",cfgKey:"jumpShowVideo"},{key:"search",label:"搜索",cfgKey:"jumpShowSearch"}];function sr(e,t=!0){const a=ct(e,null);return typeof a=="boolean"?a:t}n(sr,"legacyJumpToggle");const td={javdbSearchUrl:{key:"cfg_javdb_search_url",def:"javdb.com"},omagUrl:{key:"cfg_omag_url",def:"xn--mag-zna.net"},u3c3Url:{key:"cfg_u3c3_url",def:"www.u3c3.com"},starokUrl:{key:"cfg_starok_url",def:"so1.starok.top"},sukebeiUrl:{key:"cfg_sukebei_url",def:"sukebei.nyaa.si"},u9a9Url:{key:"cfg_u9a9_url",def:"u9a9.com"},sokittyUrl:{key:"cfg_sokitty_url",def:"w1.sokitty.me"},defaultEngine:{key:"cfg_default_engine",def:"sukebei.nyaa.si"},defaultVideoEngine:{key:"default_video_engine",def:"missav"},jumpPreferredThreeSite:{key:"jump_preferred_three_site",def:"javbus"},jumpPreferredMagnet:{key:"jump_preferred_magnet",def:"sukebei"},jumpPreferredDatabase:{key:"jump_preferred_database",def:"avbase"},jumpPreferredDatabaseFc2:{key:"jump_preferred_database_fc2",def:"fd2ppv"},jumpPreferredSearch:{key:"jump_preferred_search",def:"duckgo"},pan115Player:{key:"pan115_player_mode",def:"official"},javbusCardColumns:{key:"cfg_javbus_card_columns",def:5,min:2,max:10},javdbCardColumns:{key:"cfg_javdb_card_columns",def:5,min:2,max:10},javlibCardColumns:{key:"cfg_javlib_card_columns",def:5,min:2,max:10},ltxlibCardColumns:{key:"cfg_ltxlib_card_columns",def:5,min:2,max:10},ltxlibMagnetFilter:{key:"cfg_ltxlib_magnet_filter",def:!1,bool:!0},javbusPortraitCardColumns:{key:"cfg_javbus_portrait_card_columns",def:n(()=>Q.javbusCardColumns,"def"),min:2,max:10},javdbPortraitCardColumns:{key:"cfg_javdb_portrait_card_columns",def:n(()=>Q.javdbCardColumns,"def"),min:2,max:10},javlibPortraitCardColumns:{key:"cfg_javlib_portrait_card_columns",def:n(()=>Q.javlibCardColumns,"def"),min:2,max:10},mobilePortraitCardColumns:{key:"cfg_mobile_portrait_card_columns",def:1,min:1,max:2},mobileLandscapeCardColumns:{key:"cfg_mobile_landscape_card_columns",def:2,min:2,max:4},javbusPageZoom:{key:"cfg_javbus_page_zoom",def:vi,min:60,max:100},javdbPageZoom:{key:"cfg_javdb_page_zoom",def:vi,min:60,max:100},javlibPageZoom:{key:"cfg_javlib_page_zoom",def:vi,min:60,max:100},listPreviewQuick:{key:"list_preview_quick_enabled",def:!0,bool:!0},javdbReleaseSort:{key:"javdb_release_sort_enabled",def:!1,bool:!0},detailPreviewInline:{key:"detail_preview_inline_enabled",def:!0,bool:!0},titleTranslate:{key:"title_translate_enabled",def:"detail",normalize:n(e=>e===!0?"detail":e===!1?"off":["list","detail","all","off"].includes(e)?e:"detail","normalize")},dialogOpenDetail:{key:"dialog_open_detail_enabled",def:n(()=>zt(),"def"),bool:!0},listOpenNewTab:{key:"list_open_new_tab_enabled",def:!0,bool:!0},portraitCards:{key:"portrait_cards_enabled",def:!1,bool:!0},reviewsDefaultExpanded:{key:"reviews_default_expanded",def:!0,bool:!0},reviewFontSize:{key:"review_font_size",def:"large",normalize:n(e=>["small","medium","large"].includes(e)?e:"large","normalize")},reviewSortBy:{key:"review_sort_by",def:"hotly",normalize:n(e=>["hotly","recently"].includes(e)?e:"hotly","normalize")},apiMovieDefaultTab:{key:"javdb_api_movie_default_tab",def:"magnets",normalize:n(e=>["magnets","reviews"].includes(e)?e:"magnets","normalize")},javdbStillsSource:{key:"javdb_stills_source",def:"laosiji",normalize:n(e=>["native","laosiji"].includes(e)?e:"laosiji","normalize")},javdbFavoriteActorHighlight:{key:"javdb_favorite_actor_highlight_enabled",def:!0,bool:!0},actorInfoEnabled:{key:"actor_info_enabled",def:!0,bool:!0},detailFlex:{key:"detail_flex_settings",def:n(()=>({}),"def"),normalize:n(e=>e||{},"normalize")},jumpShowThreeSites:{key:"jump_show_three_sites",bool:!0,def:n(()=>["btn_show_javbus","btn_show_javdb","btn_show_javlibrary"].some(e=>sr(e)),"def")},jumpShowMagnet:{key:"jump_show_magnet",bool:!0,def:n(()=>sr("btn_show_nyaa")||sr("btn_show_torrent_search",sr("btn_show_search")),"def")},jumpShowDatabase:{key:"jump_show_database",bool:!0,def:n(()=>{const e=sr("btn_show_search"),t=sr("btn_show_fanza");return t||sr("btn_show_fc2cma",t)||sr("btn_show_avbase",e)||sr("btn_show_fd2ppv",e)},"def")},jumpShowVideo:{key:"jump_show_video",def:n(()=>sr("btn_show_missav"),"def"),bool:!0},jumpShowSearch:{key:"jump_show_search",def:n(()=>sr("btn_show_search"),"def"),bool:!0},btnShowSubtitle:{key:"btn_show_subtitle",def:!0,bool:!0},btnShowTrailer:{key:"btn_show_trailer",def:!0,bool:!0},trailerProxyPlayback:{key:"trailer_proxy_playback_enabled",def:!1,bool:!0},trailerMultiQuality:{key:"trailer_multi_quality_enabled",def:!0,bool:!0},fullVideoPlayback:{key:"full_video_playback_enabled",def:!0,bool:!0},fullVideoPreference:{key:"full_video_preference",def:"uncensored",normalize:n(e=>["censored","uncensored","subtitle"].includes(e)?e:"uncensored","normalize")},btnShowPreview:{key:"btn_show_preview",def:!0,bool:!0},btnShowPan115:{key:"btn_show_pan115",def:!1,bool:!0},magnetTable:{key:"magnet_table_enabled",def:!1,bool:!0},magnetDisplayMode:{key:"magnet_display_mode",def:"native-replace",normalize:n(e=>["sidebar","native-replace","native"].includes(e)?e:"native-replace","normalize")},nativeMagnetDefaultTab:{key:"native_magnet_default_tab",def:"aggregate",normalize:n(e=>["native","aggregate"].includes(e)?e:"aggregate","normalize")},magnetSort:{key:"magnet_sort_mode",def:"size",normalize:n(e=>["size","newest","oldest","sources"].includes(e)?e:"size","normalize")},nativeMagnetFilter:{key:"native_magnet_filter",def:"all",normalize:n(e=>["all","multi","files"].includes(e)?e:"all","normalize")},nativeMagnetSites:{key:"native_magnet_sites",def:"",normalize:n(e=>String(e||"").split(",").map(t=>t.trim()).filter(Boolean).join(","),"normalize")},infiniteScroll:{key:"infinite_scroll_enabled",def:!1,bool:!0},infiniteScrollRestore:{key:"infinite_scroll_restore_enabled",def:!0,bool:!0},cardFx:{key:"card_fx_enabled",def:!1,bool:!0},coverHoverPreview:{key:"cover_hover_preview_enabled",def:!1,bool:!0},javdbAppCover:{key:"javdb_app_cover_enabled",def:!0,bool:!0},pan115CoverHoverPreview:{key:"pan115_cover_hover_preview_enabled",def:!0,bool:!0},pan115InfoMode:{key:"pan115_info_mode",def:"cover-info-stills",normalize:n(e=>["off","cover-only","cover-info","cover-info-stills"].includes(e)?e:"cover-info-stills","normalize")},pan115InfoTarget:{key:"pan115_info_target",def:"file",normalize:n(e=>["file","folder","both"].includes(e)?e:"file","normalize")},pan115InfoCoverWidth:{key:"pan115_info_cover_width",def:140,min:80,max:600},pan115InfoStillsWidth:{key:"pan115_info_stills_width",def:136,min:80,max:480},pan115OfflineDir:{key:"pan115_offline_dir_template",def:"云下载/${actors}"},pan115OfflineOrganize:{key:"pan115_offline_organize_enabled",def:!0,bool:!0},pan115OfflineAuto:{key:"pan115_offline_auto_organize",def:!0,bool:!0},pan115OfflineMinSize:{key:"pan115_offline_min_size_mb",def:150,min:0,max:1e5},pan115OfflineName:{key:"pan115_offline_name_template",def:"${code}${suffix}"},pan115OfflineFolder:{key:"pan115_offline_folder_template",def:"${code}${suffix}"},pan115OfflineFlatten:{key:"pan115_offline_flatten",def:!1,bool:!0},pan115OfflineLtxNormalize:{key:"pan115_offline_ltx_normalize",def:!0,bool:!0},pan115ActressAvatar:{key:"pan115_actress_avatar_enabled",def:!0,bool:!0},pan115Menu:{key:"pan115_menu_enabled",def:!0,bool:!0},pan115MenuMove:{key:"pan115_menu_move",def:!0,bool:!0},pan115MenuOrganize:{key:"pan115_menu_organize",def:!0,bool:!0},pan115MenuAmane:{key:"pan115_menu_amane",def:!0,bool:!0},pan115MenuRename:{key:"pan115_menu_rename",def:!0,bool:!0},pan115MenuJump:{key:"pan115_menu_jump",def:!0,bool:!0},pan115MenuActions:{key:"pan115_menu_actions",def:!0,bool:!0},pan115MenuSubtitle:{key:"pan115_menu_subtitle",def:!0,bool:!0},pan115MenuCover:{key:"pan115_menu_cover",def:!0,bool:!0},pan115SubtitleDir:{key:"pan115_subtitle_dir",def:""}};Object.entries(td).forEach(([e,t])=>{Object.defineProperty(Q,e,{get(){return Js(ct(t.key,Ml(t)),t)},set(a){Ot(t.key,Js(a,t))}})});const ad=ct("cfg_btdig_url","btdig.com");Q.defaultEngine===ad&&(Q.defaultEngine=Q.u3c3Url);const Nl=new Set(["btsearch.love",ct("cfg_btsearch_url","")].filter(Boolean));Nl.has(Q.defaultEngine)&&(Q.defaultEngine=Q.starokUrl);const $l=["javdbSearchUrl","omagUrl","u3c3Url","starokUrl","sukebeiUrl","u9a9Url","sokittyUrl"],Il=Q.nativeMagnetSites,Vs=[...new Set(Il.split(",").map(e=>Nl.has(e)?"starokUrl":e===La?"ltxlib":$l.find(t=>Q[t]===e)||e))].join(",");Vs!==Il&&(Q.nativeMagnetSites=Vs);Q.defaultEngine!==ys&&Q.defaultEngine!==La&&!$l.some(e=>Q.defaultEngine===Q[e])&&(Q.defaultEngine=Q.omagUrl);const Di="laosiji-page-zoom-startup";function rd(){document.getElementById?.(Di)?.remove()}n(rd,"removePageZoomStartupStyle");function nd(){const e=n(t=>!!window.matchMedia?.(t).matches,"matches");return e("(max-width:720px)")?!0:e("(orientation:landscape) and (max-height:720px)")?/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(globalThis.navigator?.userAgent||"")||e("(pointer:coarse)"):!1}n(nd,"shouldSkipPageZoomStartupStyle");function od(){try{if(nd())return;const e=location.hostname,t=da(e)?{selector:"body > div.container-fluid,body > div.container",value:Q.javbusPageZoom}:zt(e)?{selector:"body > section > div",value:Q.javdbPageZoom}:oa(e)?{selector:"#content",value:Q.javlibPageZoom}:null,a=Math.min(100,Math.max(60,parseInt(t?.value,10)||100));if(!t||a>=100||document.getElementById?.(Di))return;const r=document.createElement?.("style"),o=document.head||document.documentElement;if(!r||!o?.appendChild)return;r.id=Di,r.textContent=`${t.selector}{width:${a}%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box!important}`,o.appendChild(r)}catch{}}n(od,"installPageZoomStartupStyle");od();function id(){try{if(!zt(location.hostname)||document.getElementById?.("laosiji-javdb-search-startup"))return;const e=document.createElement?.("style"),t=document.head||document.documentElement;if(!e||!t?.appendChild)return;e.id="laosiji-javdb-search-startup",e.textContent="#search-bar-container{visibility:hidden!important}",t.appendChild(e)}catch{}}n(id,"installJavdbSearchStartupStyle");id();function sd(){try{if(document.getElementById?.("laosiji-quick-action-startup"))return;const e=document.createElement?.("style"),t=document.head||document.documentElement;if(!e||!t?.appendChild)return;e.id="laosiji-quick-action-startup",e.textContent=".jav-card-quick-btn{width:26px!important;height:26px!important;flex:0 0 26px!important;overflow:hidden!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;padding:0!important}.jav-card-quick-btn svg{width:20px!important;height:20px!important;display:block!important}.jav-card-quick-menu-popover,.jav-card-resource-menu-popover{display:none!important}",t.appendChild(e)}catch{}}n(sd,"installQuickActionStartupStyle");sd();function ld(){try{const e=new URL(location.href);if(!zt(e.hostname)||!/^\/v\//i.test(e.pathname)||window.matchMedia?.("(max-width:720px)").matches||document.getElementById?.("javdb-detail-startup-style"))return;const t=Q.detailFlex?.javdb||{},a=n((l,c)=>{const d=Number.parseInt(l,10);return(co(d)?Math.min(200,Math.max(50,d))/100:c).toFixed(2).replace(/\.?(0+)$/,"")},"flex"),r=a(t.cover,1.35),o=a(t.info,1.05),i=document.createElement?.("style"),s=document.head||document.documentElement;if(!i||!s?.appendChild)return;i.id="javdb-detail-startup-style",i.textContent=`
+if (!laosijiSubtitleEmbedKind(location) && location.origin !== "https://115vod.com") (()=>{var Kc=Object.defineProperty;var n=(e,t)=>Kc(e,"name",{value:t,configurable:!0});const di=/(?:^|\.)(?:javbus\.com|dmmsee\.casa|busfan\.casa|busdmm\.casa)$/i,ui=/(?:^|\.)javdb\d*\.com$/i,pi=/(?:^|\.)(?:javlibrary|javlib|r86m|s87n|f101w|c99i|y94i|e100k)\.com$/i,La="ltxlib.dpdns.org",Tl=/(?:^|\.)ltxlib\.dpdns\.org$/i,co=n(e=>typeof e=="number"&&e===e&&e!==1/0&&e!==-1/0,"numberIsFinite");try{typeof Number.isFinite!="function"&&(Number.isFinite=co)}catch{}function da(e=location.hostname){return di.test(String(e||""))}n(da,"isJavBusHost");function zt(e=location.hostname){return ui.test(String(e||""))}n(zt,"isJavDbHost");function oa(e=location.hostname){return pi.test(String(e||""))}n(oa,"isJavLibraryHost");function br(e=location.hostname){return Tl.test(String(e||""))}n(br,"isLtxlibHost");function Gc(e=location.href){try{const t=new URL(e,location.href);if(!zt(t.hostname)||t.pathname.replace(/\/+$/,"")!=="/search_advanced")return"";const a=t.searchParams;return a.get("laosiji_content")==="reviews"?"content":a.get("laosiji_123av_fc2")?"123av":""}catch{return""}}n(Gc,"getJavdbCustomAdvancedSearchKind");function Ri(e){return Gc(e)==="content"}n(Ri,"isJavdbCustomSpaUrl");function Er(e=location.href){try{const t=new URL(e,location.href);return!zt(t.hostname)&&!da(t.hostname)&&!oa(t.hostname)?!1:t.searchParams.get("laosiji_123av_fc2")==="1"}catch{return!1}}n(Er,"is123AvFc2SpaUrl");function Fs(e){return Ri(e)||Er(e)}n(Fs,"isCustomSpaUrl");const vs="3.5.62",ql=!1,Yc=!0,ys="__aggregate_all__",Xc=86,Zc=100,Qc=2560,vi=n(()=>{const e=Math.max(window.screen?.width||0,window.screen?.height||0);return e&&e<Qc?Zc:Xc},"getPageZoomDefault"),Io=6,Ro=20,_a=50,Pl=10,Hs=4e3,Q={},Ml=n(e=>typeof e.def=="function"?e.def():e.def,"resolveCfgDefault"),ed=n((e,t)=>{const a=Ml(t),r=parseInt(e,10),o=co(r)?r:a;return Math.min(t.max,Math.max(t.min,o))},"clampCfgNumber"),Js=n((e,t)=>t.normalize?t.normalize(e):t.bool?!!e:co(t.min)&&co(t.max)?ed(e,t):e,"normalizeCfgValue"),zi=[{key:"threeSites",label:"三大站",cfgKey:"jumpShowThreeSites"},{key:"magnet",label:"磁力搜索",cfgKey:"jumpShowMagnet"},{key:"database",label:"资料库",cfgKey:"jumpShowDatabase"},{key:"video",label:"视频站",cfgKey:"jumpShowVideo"},{key:"search",label:"搜索",cfgKey:"jumpShowSearch"}];function sr(e,t=!0){const a=ct(e,null);return typeof a=="boolean"?a:t}n(sr,"legacyJumpToggle");const td={javdbSearchUrl:{key:"cfg_javdb_search_url",def:"javdb.com"},omagUrl:{key:"cfg_omag_url",def:"xn--mag-zna.net"},u3c3Url:{key:"cfg_u3c3_url",def:"www.u3c3.com"},starokUrl:{key:"cfg_starok_url",def:"so1.starok.top"},sukebeiUrl:{key:"cfg_sukebei_url",def:"sukebei.nyaa.si"},u9a9Url:{key:"cfg_u9a9_url",def:"u9a9.com"},sokittyUrl:{key:"cfg_sokitty_url",def:"w1.sokitty.me"},defaultEngine:{key:"cfg_default_engine",def:"sukebei.nyaa.si"},defaultVideoEngine:{key:"default_video_engine",def:"missav"},jumpPreferredThreeSite:{key:"jump_preferred_three_site",def:"javbus"},jumpPreferredMagnet:{key:"jump_preferred_magnet",def:"sukebei"},jumpPreferredDatabase:{key:"jump_preferred_database",def:"avbase"},jumpPreferredDatabaseFc2:{key:"jump_preferred_database_fc2",def:"fd2ppv"},jumpPreferredSearch:{key:"jump_preferred_search",def:"duckgo"},pan115Player:{key:"pan115_player_mode",def:"official"},javbusCardColumns:{key:"cfg_javbus_card_columns",def:5,min:2,max:10},javdbCardColumns:{key:"cfg_javdb_card_columns",def:5,min:2,max:10},javlibCardColumns:{key:"cfg_javlib_card_columns",def:5,min:2,max:10},ltxlibCardColumns:{key:"cfg_ltxlib_card_columns",def:5,min:2,max:10},ltxlibMagnetFilter:{key:"cfg_ltxlib_magnet_filter",def:!1,bool:!0},javbusPortraitCardColumns:{key:"cfg_javbus_portrait_card_columns",def:n(()=>Q.javbusCardColumns,"def"),min:2,max:10},javdbPortraitCardColumns:{key:"cfg_javdb_portrait_card_columns",def:n(()=>Q.javdbCardColumns,"def"),min:2,max:10},javlibPortraitCardColumns:{key:"cfg_javlib_portrait_card_columns",def:n(()=>Q.javlibCardColumns,"def"),min:2,max:10},mobilePortraitCardColumns:{key:"cfg_mobile_portrait_card_columns",def:1,min:1,max:2},mobileLandscapeCardColumns:{key:"cfg_mobile_landscape_card_columns",def:2,min:2,max:4},javbusPageZoom:{key:"cfg_javbus_page_zoom",def:vi,min:60,max:100},javdbPageZoom:{key:"cfg_javdb_page_zoom",def:vi,min:60,max:100},javlibPageZoom:{key:"cfg_javlib_page_zoom",def:vi,min:60,max:100},listPreviewQuick:{key:"list_preview_quick_enabled",def:!0,bool:!0},javdbReleaseSort:{key:"javdb_release_sort_enabled",def:!1,bool:!0},detailPreviewInline:{key:"detail_preview_inline_enabled",def:!0,bool:!0},titleTranslate:{key:"title_translate_enabled",def:"detail",normalize:n(e=>e===!0?"detail":e===!1?"off":["list","detail","all","off"].includes(e)?e:"detail","normalize")},dialogOpenDetail:{key:"dialog_open_detail_enabled",def:n(()=>zt(),"def"),bool:!0},listOpenNewTab:{key:"list_open_new_tab_enabled",def:!0,bool:!0},portraitCards:{key:"portrait_cards_enabled",def:!1,bool:!0},reviewsDefaultExpanded:{key:"reviews_default_expanded",def:!0,bool:!0},reviewFontSize:{key:"review_font_size",def:"large",normalize:n(e=>["small","medium","large"].includes(e)?e:"large","normalize")},reviewSortBy:{key:"review_sort_by",def:"hotly",normalize:n(e=>["hotly","recently"].includes(e)?e:"hotly","normalize")},apiMovieDefaultTab:{key:"javdb_api_movie_default_tab",def:"magnets",normalize:n(e=>["magnets","reviews"].includes(e)?e:"magnets","normalize")},javdbStillsSource:{key:"javdb_stills_source",def:"laosiji",normalize:n(e=>["native","laosiji"].includes(e)?e:"laosiji","normalize")},javdbFavoriteActorHighlight:{key:"javdb_favorite_actor_highlight_enabled",def:!0,bool:!0},actorInfoEnabled:{key:"actor_info_enabled",def:!0,bool:!0},detailFlex:{key:"detail_flex_settings",def:n(()=>({}),"def"),normalize:n(e=>e||{},"normalize")},jumpShowThreeSites:{key:"jump_show_three_sites",bool:!0,def:n(()=>["btn_show_javbus","btn_show_javdb","btn_show_javlibrary"].some(e=>sr(e)),"def")},jumpShowMagnet:{key:"jump_show_magnet",bool:!0,def:n(()=>sr("btn_show_nyaa")||sr("btn_show_torrent_search",sr("btn_show_search")),"def")},jumpShowDatabase:{key:"jump_show_database",bool:!0,def:n(()=>{const e=sr("btn_show_search"),t=sr("btn_show_fanza");return t||sr("btn_show_fc2cma",t)||sr("btn_show_avbase",e)||sr("btn_show_fd2ppv",e)},"def")},jumpShowVideo:{key:"jump_show_video",def:n(()=>sr("btn_show_missav"),"def"),bool:!0},jumpShowSearch:{key:"jump_show_search",def:n(()=>sr("btn_show_search"),"def"),bool:!0},btnShowSubtitle:{key:"btn_show_subtitle",def:!0,bool:!0},btnShowTrailer:{key:"btn_show_trailer",def:!0,bool:!0},trailerProxyPlayback:{key:"trailer_proxy_playback_enabled",def:!1,bool:!0},trailerMultiQuality:{key:"trailer_multi_quality_enabled",def:!0,bool:!0},fullVideoPlayback:{key:"full_video_playback_enabled",def:!0,bool:!0},fullVideoPreference:{key:"full_video_preference",def:"uncensored",normalize:n(e=>["censored","uncensored","subtitle"].includes(e)?e:"uncensored","normalize")},btnShowPreview:{key:"btn_show_preview",def:!0,bool:!0},btnShowPan115:{key:"btn_show_pan115",def:!1,bool:!0},magnetTable:{key:"magnet_table_enabled",def:!1,bool:!0},magnetDisplayMode:{key:"magnet_display_mode",def:"native-replace",normalize:n(e=>["sidebar","native-replace","native"].includes(e)?e:"native-replace","normalize")},nativeMagnetDefaultTab:{key:"native_magnet_default_tab",def:"aggregate",normalize:n(e=>["native","aggregate"].includes(e)?e:"aggregate","normalize")},magnetSort:{key:"magnet_sort_mode",def:"size",normalize:n(e=>["size","newest","oldest","sources"].includes(e)?e:"size","normalize")},nativeMagnetFilter:{key:"native_magnet_filter",def:"all",normalize:n(e=>["all","multi","files"].includes(e)?e:"all","normalize")},nativeMagnetSites:{key:"native_magnet_sites",def:"",normalize:n(e=>String(e||"").split(",").map(t=>t.trim()).filter(Boolean).join(","),"normalize")},infiniteScroll:{key:"infinite_scroll_enabled",def:!1,bool:!0},infiniteScrollRestore:{key:"infinite_scroll_restore_enabled",def:!0,bool:!0},cardFx:{key:"card_fx_enabled",def:!1,bool:!0},coverHoverPreview:{key:"cover_hover_preview_enabled",def:!1,bool:!0},javdbAppCover:{key:"javdb_app_cover_enabled",def:!0,bool:!0},pan115CoverHoverPreview:{key:"pan115_cover_hover_preview_enabled",def:!0,bool:!0},pan115InfoMode:{key:"pan115_info_mode",def:"cover-info-stills",normalize:n(e=>["off","cover-only","cover-info","cover-info-stills"].includes(e)?e:"cover-info-stills","normalize")},pan115InfoTarget:{key:"pan115_info_target",def:"file",normalize:n(e=>["file","folder","both"].includes(e)?e:"file","normalize")},pan115InfoCoverWidth:{key:"pan115_info_cover_width",def:140,min:80,max:600},pan115InfoStillsWidth:{key:"pan115_info_stills_width",def:136,min:80,max:480},pan115OfflineDir:{key:"pan115_offline_dir_template",def:"云下载/${actors}"},pan115OfflineOrganize:{key:"pan115_offline_organize_enabled",def:!0,bool:!0},pan115OfflineAuto:{key:"pan115_offline_auto_organize",def:!0,bool:!0},pan115OfflineMinSize:{key:"pan115_offline_min_size_mb",def:150,min:0,max:1e5},pan115OfflineName:{key:"pan115_offline_name_template",def:"${code}${suffix}"},pan115OfflineFolder:{key:"pan115_offline_folder_template",def:"${code}${suffix}"},pan115OfflineFlatten:{key:"pan115_offline_flatten",def:!1,bool:!0},pan115OfflineLtxNormalize:{key:"pan115_offline_ltx_normalize",def:!0,bool:!0},pan115ActressAvatar:{key:"pan115_actress_avatar_enabled",def:!0,bool:!0},pan115Menu:{key:"pan115_menu_enabled",def:!0,bool:!0},pan115MenuMove:{key:"pan115_menu_move",def:!0,bool:!0},pan115MenuOrganize:{key:"pan115_menu_organize",def:!0,bool:!0},pan115MenuAmane:{key:"pan115_menu_amane",def:!0,bool:!0},pan115MenuRename:{key:"pan115_menu_rename",def:!0,bool:!0},pan115MenuJump:{key:"pan115_menu_jump",def:!0,bool:!0},pan115MenuActions:{key:"pan115_menu_actions",def:!0,bool:!0},pan115MenuSubtitle:{key:"pan115_menu_subtitle",def:!0,bool:!0},pan115MenuCover:{key:"pan115_menu_cover",def:!0,bool:!0},pan115SubtitleDir:{key:"pan115_subtitle_dir",def:""}};Object.entries(td).forEach(([e,t])=>{Object.defineProperty(Q,e,{get(){return Js(ct(t.key,Ml(t)),t)},set(a){Ot(t.key,Js(a,t))}})});const ad=ct("cfg_btdig_url","btdig.com");Q.defaultEngine===ad&&(Q.defaultEngine=Q.u3c3Url);const Nl=new Set(["btsearch.love",ct("cfg_btsearch_url","")].filter(Boolean));Nl.has(Q.defaultEngine)&&(Q.defaultEngine=Q.starokUrl);const $l=["javdbSearchUrl","omagUrl","u3c3Url","starokUrl","sukebeiUrl","u9a9Url","sokittyUrl"],Il=Q.nativeMagnetSites,Vs=[...new Set(Il.split(",").map(e=>Nl.has(e)?"starokUrl":e===La?"ltxlib":$l.find(t=>Q[t]===e)||e))].join(",");Vs!==Il&&(Q.nativeMagnetSites=Vs);Q.defaultEngine!==ys&&Q.defaultEngine!==La&&!$l.some(e=>Q.defaultEngine===Q[e])&&(Q.defaultEngine=Q.omagUrl);const Di="laosiji-page-zoom-startup";function rd(){document.getElementById?.(Di)?.remove()}n(rd,"removePageZoomStartupStyle");function nd(){const e=n(t=>!!window.matchMedia?.(t).matches,"matches");return e("(max-width:720px)")?!0:e("(orientation:landscape) and (max-height:720px)")?/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(globalThis.navigator?.userAgent||"")||e("(pointer:coarse)"):!1}n(nd,"shouldSkipPageZoomStartupStyle");function od(){try{if(nd())return;const e=location.hostname,t=da(e)?{selector:"body > div.container-fluid,body > div.container",value:Q.javbusPageZoom}:zt(e)?{selector:"body > section > div",value:Q.javdbPageZoom}:oa(e)?{selector:"#content",value:Q.javlibPageZoom}:null,a=Math.min(100,Math.max(60,parseInt(t?.value,10)||100));if(!t||a>=100||document.getElementById?.(Di))return;const r=document.createElement?.("style"),o=document.head||document.documentElement;if(!r||!o?.appendChild)return;r.id=Di,r.textContent=`${t.selector}{width:${a}%!important;max-width:none!important;margin-left:auto!important;margin-right:auto!important;box-sizing:border-box!important}`,o.appendChild(r)}catch{}}n(od,"installPageZoomStartupStyle");od();function id(){try{if(!zt(location.hostname)||document.getElementById?.("laosiji-javdb-search-startup"))return;const e=document.createElement?.("style"),t=document.head||document.documentElement;if(!e||!t?.appendChild)return;e.id="laosiji-javdb-search-startup",e.textContent="#search-bar-container{visibility:hidden!important}",t.appendChild(e)}catch{}}n(id,"installJavdbSearchStartupStyle");id();function sd(){try{if(document.getElementById?.("laosiji-quick-action-startup"))return;const e=document.createElement?.("style"),t=document.head||document.documentElement;if(!e||!t?.appendChild)return;e.id="laosiji-quick-action-startup",e.textContent=".jav-card-quick-btn{width:26px!important;height:26px!important;flex:0 0 26px!important;overflow:hidden!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;padding:0!important}.jav-card-quick-btn svg{width:20px!important;height:20px!important;display:block!important}.jav-card-quick-menu-popover,.jav-card-resource-menu-popover{display:none!important}",t.appendChild(e)}catch{}}n(sd,"installQuickActionStartupStyle");sd();function ld(){try{const e=new URL(location.href);if(!zt(e.hostname)||!/^\/v\//i.test(e.pathname)||window.matchMedia?.("(max-width:720px)").matches||document.getElementById?.("javdb-detail-startup-style"))return;const t=Q.detailFlex?.javdb||{},a=n((l,c)=>{const d=Number.parseInt(l,10);return(co(d)?Math.min(200,Math.max(50,d))/100:c).toFixed(2).replace(/\.?(0+)$/,"")},"flex"),r=a(t.cover,1.35),o=a(t.info,1.05),i=document.createElement?.("style"),s=document.head||document.documentElement;if(!i||!s?.appendChild)return;i.id="javdb-detail-startup-style",i.textContent=`
 @media (min-width:721px) and (hover:hover){.video-meta-panel>.columns:has(>.column-video-cover){display:flex!important;gap:20px!important;align-items:flex-start!important;width:100%!important;margin:16px 0 0!important}
     .video-meta-panel>.columns:has(>.column-video-cover)>.column-video-cover{flex:${r} 1 0!important;width:auto!important;max-width:none!important;min-width:0!important;align-self:flex-start!important}
 .video-meta-panel>.columns:has(>.column-video-cover)>.column:has(.movie-panel-info){flex:${o} 1 0!important;width:auto!important;max-width:none!important;min-width:0!important;overflow:hidden!important;word-break:break-word!important}

@@ -1289,19 +1289,26 @@ test('从推荐卡开始保留明确选中的作品，跳过队列内其他已�
 
 test('演员推荐按明确偏好，类似演员排除共同作品并要求双方独立类别样本', () => {
     const model = rankingPage().model;
-    const labels={a:'Anchor',b:'Co-star',c:'Indirect',d:'Similar',e:'Inherited only',f:'Blocked'};
+    const labels={a:'Anchor',b:'Co-star',c:'Indirect',d:'Similar',e:'Inherited only',f:'Blocked',g:'Male sample',h:'Unverified',i:'男優, 641 部影片',j:'One、Two',k:'Conflicting'};
+    const gender={a:1,b:1,c:1,d:1,e:1,f:1,g:2,i:1,j:1,k:3};
     const work = (code,actorIds,tagsAuthoritative=true)=>[code,{code,actorIds,tags:['Sample'],tagsAuthoritative,
-        actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]]))}];
+        actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]])),
+        actorGenders:Object.fromEntries(actorIds.map(id=>[id,gender[id]]))}];
     const all = new Map([
         work('001',['a','b']),work('002',['b','c']),work('003',['a']),work('004',['a']),
         work('005',['d']),work('006',['d']),work('007',['e'],false),work('008',['e'],false),
         work('009',['f']),work('010',['f']),
+        ...['g','h','i','j','k'].flatMap(id=>[work(id+'1',[id]),work(id+'2',[id])]),
     ]);
     const data={saved:[{code:'005',saved:true,updatedAt:1}],tag:[{code:'sample',label:'Sample',direction:'more'}]};
     const result=model.actorDiscovery(all,data,{anchor:'a',blockedActors:{f:true}});
-    assert.deepEqual([...result.shared.map(x=>x.id)],['b']);
     assert.deepEqual([...result.similar.map(x=>x.id)],['d']);
     assert.equal(result.similar[0].anchorSample,3);
     assert.equal(result.similar[0].sample,2);
     assert.equal(model.actorDiscovery(all,data).picks[0].id,'d');
+    assert.deepEqual([...model.actorDiscovery(all,data,{anchor:'g'}).similar],[]);
+    assert.deepEqual([...model.actorDiscovery(all,data,{anchor:'a',scope:'all',blockedActors:{f:true}}).similar.map(x=>x.id)].sort(),['d','g','h','k']);
+    assert.equal(model.actorDiscovery(all,data).anchors.some(x=>['g','h','i','j','k'].includes(x.id)), false);
+    assert.equal(model.mergeWork({actorGenders:{a:1}},{actorGenders:{a:2}}).actorGenders.a,3);
+    assert.equal(model.mergeWork({actorGenders:{a:1}},{actorGenders:{b:2}}).actorGenders.a,1);
 });

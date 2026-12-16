@@ -13,7 +13,7 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
         }
     }
 
-    function readActors(root) {
+    function readActors(root, genders = {}) {
         const actorLabels = {};
         for (const link of root.querySelectorAll('a[href*="/actors/"]')) {
             if (link.closest('.laosiji-list-preferences')) continue;
@@ -21,8 +21,10 @@ function laosijiJavdbMetadata({ model, setCategoryPreference, readMore, actorInf
             if (!href) continue;
             const url = new URL(href);
             const id = actorId(url.pathname.match(/^\/actors\/([^/]+)\/?$/)?.[1]);
-            const name = model.clean(link.textContent);
-            if (url.origin === location.origin && id && name && !Object.hasOwn(Object.prototype, id)) actorLabels[id] = name;
+            if (url.origin !== location.origin || !id || Object.hasOwn(Object.prototype, id)) continue;
+            const {name, gender} = model.actorMetadata(link);
+            if (name) actorLabels[id] = name;
+            if (gender) genders[id] = (genders[id] || 0) | gender;
         }
         return actorLabels;
     }

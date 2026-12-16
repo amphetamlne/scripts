@@ -1260,30 +1260,59 @@ async function run(browser) {
     assert.match(await cockpit.locator('[data-cockpit="title"]').textContent(), /^TEST-03/);
     assert.equal(await page.evaluate(()=>fixtureBufferedBytes.length),2);
     await cockpit.locator('[data-cockpit="close"]').click();
-    // Actor-only route is valid even when there is no movie grid or recommendation candidate.
-    const actorIndex = origin+'/actors';
-    documents.set(actorIndex, '<main><a href="/actors/a1">Aster</a><a href="/actors/d2">Dahlia</a><a href="/actors/n3">New actor</a></main>');
+    // Open the same workbench entry on a male actor detail route, with no movie grid.
+    const actorIndex = origin+'/actors/m4';
+    documents.set(actorIndex, '<main><h1 class="actor-section-name">Cedar</h1><span class="symbol male"></span>'
+        + '<a class="actor-female" href="/actors/a1">Aster</a><a href="/actors/d2">Dahlia</a>'
+        + '<a href="/actors/n3">Unverified</a><a class="actor-female" href="/actors/z8">男優, 641 部影片</a></main>');
     await visit(actorIndex);
+    await page.setViewportSize({width:390,height:800});
     await page.evaluate(() => {
         GM_setValue('laosijiRecommendations.settings.v1',{enabled:true,epoch:'actors-test',browse:{autoCategories:false}});
         const p='laosijiRecommendations.data.v1.actors-test.';
-        const labels={a1:'Aster',d2:'Dahlia',b2:'Birch'};
-        const works=[['A1',['a1']],['A2',['a1']],['D1',['d2']],['D2',['d2']],['S1',['a1','b2']]];
+        const labels={a1:'Aster',d2:'Dahlia',b2:'Birch',m4:'Cedar',n3:'Unverified',z8:'One、Two'};
+        const gender={d2:1,b2:1,z8:1}; // Aster and Cedar get their evidence from the current DOM.
+        const works=[['A1',['a1']],['A2',['a1']],['D1',['d2']],['D2',['d2']],['S1',['a1','b2']],
+            ['M1',['m4']],['M2',['m4']],['N1',['n3']],['N2',['n3']],['Z1',['z8']]];
         for(const [code,actorIds] of works) GM_setValue(p+'work.'+code,{code,actorIds,tags:['Azure'],tagsAuthoritative:true,
-            actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]])),updatedAt:Date.now()});
-        GM_setValue(p+'saved.D1',{code:'D1',saved:true,updatedAt:Date.now()});
+            actorLabels:Object.fromEntries(actorIds.map(id=>[id,labels[id]])),
+            actorGenders:Object.fromEntries(actorIds.map(id=>[id,gender[id]])),updatedAt:Date.now()});
+        for(const code of ['D1','M1','N1','Z1']) GM_setValue(p+'saved.'+code,{code,saved:true,updatedAt:Date.now()});
     });
     const beforeActors = requests.length;
-    await page.locator('[data-rec="actor-discover"]').click();
+    await page.locator('[data-rec="actor-discover"]').focus();
+    await page.keyboard.press('Enter');
     const actors = page.locator('[data-rec="actor-discovery"]');
-    await actors.getByRole('heading',{name:'按你的偏好推荐',exact:true}).waitFor();
-    await actors.getByRole('heading',{name:'本页演员（站内列表）'}).waitFor();
-    await actors.getByRole('button',{name:'查看类似演员：Aster',exact:true}).click();
-    await actors.getByRole('heading',{name:'类似演员',exact:true}).waitFor();
-    assert.equal(await actors.getByRole('link',{name:'Dahlia',exact:true}).getAttribute('href'),origin+'/actors/d2');
-    assert.match(await actors.locator('.laosiji-actor-result-group').nth(0).textContent(),/独立样本 3\/2 部/);
-    assert.match(await actors.locator('.laosiji-actor-result-group').nth(1).textContent(),/共同出演 1 部/);
-    assert.equal(requests.length,beforeActors,'actor discovery uses only local evidence and current links');
+    const choice = actors.getByRole('combobox',{name:'参照演员'});
+    const scope = actors.getByRole('combobox',{name:'演员范围'});
+    await actors.getByRole('heading',{name:'为你推荐',exact:true}).waitFor();
+    assert.equal(await scope.inputValue(),'female');
+    assert.equal(await choice.count(),0);
+    assert.equal(await actors.getByRole('link',{name:'看作品：Dahlia',exact:true}).getAttribute('href'),origin+'/actors/d2');
+    assert.doesNotMatch(await actors.textContent(),/男優|One、Two/);
+    const similar = actors.getByRole('button',{name:'找类似',exact:true});
+    await similar.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await choice.inputValue(),'');
+    assert.deepEqual(await choice.locator('option').evaluateAll(items=>items.map(item=>item.value)),['','a1','d2','b2']);
+    await choice.selectOption('a1');
+    await actors.getByRole('heading',{name:'类似于 Aster',exact:true}).waitFor();
+    assert.match(await actors.locator('.laosiji-actor-results').textContent(),/独立样本 3\/2 部/);
+    assert.doesNotMatch(await actors.locator('.laosiji-actor-results').textContent(),/共同出演|Cedar|Birch|Unverified/);
+    const forYou = actors.getByRole('button',{name:'为你推荐',exact:true});
+    await forYou.focus();
+    await page.keyboard.press('Enter');
+    await scope.selectOption('all');
+    await actors.getByRole('link',{name:'看作品：Cedar',exact:true}).waitFor();
+    await actors.getByRole('link',{name:'看作品：Unverified',exact:true}).waitFor();
+    await scope.selectOption('female');
+    assert.equal(await actors.getByRole('link',{name:'看作品：Cedar',exact:true}).count(),0);
+    const fits = await actors.locator('.laosiji-actor-result').first().evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        return rect.left>=0 && rect.right<=window.innerWidth;
+    });
+    assert.ok(fits,'actor result fits a 390 px viewport');
+    assert.equal(requests.length,beforeActors,'actor discovery uses local evidence and current DOM');
     if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
         path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'actor-discovery.png')
     });

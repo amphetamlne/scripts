@@ -226,16 +226,15 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             #laosiji-recommendations [data-rec="cards"] {min-width:0}
             #laosiji-recommendations .laosiji-actor-picker {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
             #laosiji-recommendations .laosiji-actor-picker select {max-width:100%;color:inherit;background:var(--laosiji-workspace-raised);
-                border:1px solid var(--laosiji-workspace-line);border-radius:7px;padding:4px 6px}
-            #laosiji-recommendations .laosiji-actor-result-group {margin-block:8px}
-            #laosiji-recommendations .laosiji-actor-result-group h3 {font-size:.93rem;margin:0 0 5px;color:inherit}
-            #laosiji-recommendations .laosiji-actor-results {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(145px,100%),1fr));gap:7px}
-            #laosiji-recommendations .laosiji-actor-result {display:block;min-width:0;padding:9px;text-decoration:none;
-                border:1px solid var(--laosiji-workspace-line);border-radius:8px;background:var(--laosiji-workspace-raised)}
-            #laosiji-recommendations .laosiji-actor-result:hover {border-color:var(--laosiji-workspace-accent)}
-            #laosiji-recommendations .laosiji-actor-result strong {display:block;color:var(--laosiji-workspace-accent);overflow-wrap:anywhere}
+                padding:6px 8px;border:1px solid var(--laosiji-workspace-border);border-radius:6px}
+            #laosiji-recommendations .laosiji-actor-picker [aria-pressed="true"] {font-weight:700;outline:1px solid currentColor}
+            #laosiji-recommendations .laosiji-actor-results {display:grid;gap:6px}
+            #laosiji-recommendations .laosiji-actor-result {display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;
+                justify-content:space-between;min-width:0;padding:8px;border:1px solid var(--laosiji-workspace-border);border-radius:8px}
+            #laosiji-recommendations .laosiji-actor-result .actor-summary {flex:1 1 160px;min-width:0}
+            #laosiji-recommendations .laosiji-actor-result .actor-actions {display:flex;flex-wrap:wrap;gap:6px}
+            #laosiji-recommendations .laosiji-actor-result strong {display:block;overflow-wrap:anywhere}
             #laosiji-recommendations .laosiji-actor-result small {display:block;color:var(--laosiji-workspace-muted);line-height:1.4}
-            #laosiji-recommendations .laosiji-actor-result button {margin-top:5px}
 
 
             [data-laosiji-result-filters] {box-sizing:border-box;border:1px solid #76879b55;border-radius:9px;
@@ -319,10 +318,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         </div>
         <div data-rec="detail-rating" hidden></div>
         <section data-rec="actor-discovery" hidden aria-label="演员推荐">
-            <div class="laosiji-actor-picker">
-                <label>类似演员 <select data-rec="actor-anchor" aria-label="选一位演员查看类似演员"></select></label>
-                <small data-rec="actor-disclaimer">只用本机已收录作品，不根据外貌排序。</small>
+            <div class="laosiji-actor-picker" role="group" aria-label="演员推荐方式">
+                <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-for-you" aria-pressed="true">为你推荐</button>
+                <button type="button" class="button is-small laosiji-rec-action" data-rec="actor-similar" aria-pressed="false">找类似</button>
+                <label>范围 <select data-rec="actor-scope" aria-label="演员范围">
+                    <option value="female">女演员</option><option value="all">不限</option>
+                </select></label>
             </div>
+            <div class="laosiji-actor-picker" data-rec="actor-reference" hidden>
+                <label>参照演员 <select data-rec="actor-anchor" aria-label="参照演员"></select></label>
+            </div>
+            <h3 data-rec="actor-title"></h3>
             <div data-rec="actor-results"></div>
         </section>
         <div data-rec="cards" class="jav-card-grid javdb-card-grid"></div>`;
@@ -352,7 +358,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }));
     filters.append(filterStatus);
     const networkSeen = new Set();
-    let view = 'recommended', actorAnchor;
+    let view = 'recommended', actorMode = 'picks', actorAnchor = '', actorScope = 'female';
     const boardIntentKey = 'laosijiCockpitBoardIntent.v1';
     let autoBoardEntry;
     const pendingResumeKey = 'laosijiRecommendations.pendingResume.v1';
@@ -492,10 +498,11 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         const titleNode = card.querySelector('.javdb-card-headline, .video-title, .javdb-card-title');
         const title = model.clean(titleNode?.querySelector('.javdb-card-title-text')?.textContent || titleNode?.textContent);
         const image = card.querySelector('.cover img, img:not(.laosiji-list-preferences img)');
-        const actors = cardMetadata.readActors(card);
+        const genders = {};
+        const actors = cardMetadata.readActors(card, genders);
         const actorLabels = { ...metadata.actorLabels, ...actors };
         return {
-            ...metadata, actorLabels,
+            ...metadata, actorLabels, actorGenders: model.mergeActorGenders(metadata.actorGenders, genders),
             actorNames: model.names([...(metadata.actorNames || []), ...Object.values(actors)]),
             actorIds: model.names([...(metadata.actorIds || []), ...Object.keys(actors)]),
             tags: model.categoryNames([...(metadata.tags || []), ...model.categories(card).map(anchor => anchor.textContent)]),
@@ -512,12 +519,14 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (group === 'lists' && /^[A-Za-z0-9_-]+$/.test(id || '') && name) {
             current.list = { id, title: name };
         }
-        if (group === 'actors' && id) {
+        if (group === 'actors' && /^[a-z0-9_-]{1,40}$/i.test(id || '')) {
             current.actorIds = [id];
-            if (name) {
-                current.actorNames = [name];
-                current.actorLabels = { [id]: name };
+            const profile = model.actorMetadata(document.querySelector('.actor-section-name, .actor-name'));
+            if (profile.name) {
+                current.actorNames = [profile.name];
+                current.actorLabels = { [id]: profile.name };
             }
+            if (profile.gender) current.actorGenders = { [id]: profile.gender };
         }
         if (group === 'series' && id && name) current.series = name;
         if (group === 'makers' && id && name) current.maker = name;
@@ -601,7 +610,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (!panel) return null;
         const code = model.workCode(doc === document ? detailCode() : panelCode?.(panel) || fallbackCode || getCode(panel));
         if (!code) return null;
-        const actorLabels = cardMetadata.readActors(panel);
+        const actorGenders = {};
+        const actorLabels = cardMetadata.readActors(panel, actorGenders);
         const genreLinks = model.categories(panel);
         const title = doc.querySelector('meta[property="og:title"]')?.content || doc.querySelector('.title.is-4, h1, h2.title')?.textContent;
         return {
@@ -609,7 +619,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             cover: model.absoluteUrl(doc.querySelector('meta[property="og:image"]')?.content, url),
             actorNames: model.names(Object.values(actorLabels)),
             actorIds: Object.keys(actorLabels),
-            actorLabels,
+            actorLabels, actorGenders,
             tags: model.categoryNames(genreLinks.map(anchor => anchor.textContent)),
             tagsAuthoritative: genreLinks.length > 0,
             detailFacts: readDetailFacts(panel),
@@ -1429,63 +1439,95 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
 
     function renderActorDiscovery(works, data, state) {
-        const nativeHere = new Map();
+        const metadata = new Map();
+        function add(id, profile) {
+            if (!id || !profile.name && !profile.gender) return;
+            const previous = metadata.get(id);
+            metadata.set(id, {name:profile.name || previous?.name, gender:profile.gender | (previous?.gender || 0)});
+        }
         for (const node of document.querySelectorAll('a[href*="/actors/"]')) {
-            if (shelf.contains(node)) continue;
+            if (shelf.contains(node) || node.closest('.laosiji-list-preferences')) continue;
             if (!URL.canParse(node.href, location.href)) continue;
             const url = new URL(node.href, location.href);
             const id = url.origin === location.origin && /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(url.pathname)?.[1];
-            const name = model.clean(node.textContent || node.querySelector('img')?.alt);
-            if (id && name && !state.blacklist?.actors?.[id]) nativeHere.set(id, name);
-            if (nativeHere.size >= 60) break;
+            if (id) add(id, model.actorMetadata(node));
         }
+        const current = readListContext();
+        const currentId = current.actorIds?.[0];
+        add(currentId, {name:current.actorLabels?.[currentId], gender:current.actorGenders?.[currentId] || 0});
         const eligible = new Map([...works].filter(([, work]) => !resource.isWorkBlacklisted(work, state)));
-        if (actorAnchor === undefined) actorAnchor = /^\/actors\/([a-z0-9_-]{1,40})\/?$/i.exec(location.pathname)?.[1] || '';
-        const result = model.actorDiscovery(eligible, data, {anchor:actorAnchor,blockedActors:state.blacklist?.actors});
-        const choices = new Map(result.anchors.map(({id,name})=>[id,name]));
-        for (const [id,name] of nativeHere) if (!choices.has(id)) choices.set(id,name);
+        const options = {blockedActors:state.blacklist?.actors, metadata, scope:actorScope};
+        const result = model.actorDiscovery(eligible, data, options);
+        const similarMode = actorMode === 'similar';
+        const choices = new Map(result.anchors.map(({id,name}) => [id,name]));
+        if (!choices.has(actorAnchor)) actorAnchor = '';
         const select = get('actor-anchor');
-        if (actorAnchor && !choices.has(actorAnchor)) choices.set(actorAnchor, '当前演员');
         const signature = JSON.stringify([...choices]);
         if (select.dataset.signature !== signature) {
-            select.replaceChildren(...[['','按我的偏好推荐'], ...[...choices].slice(0,80)].map(([id,name])=>{
-                const option = document.createElement('option'); option.value=id; option.textContent=name; return option;
+            select.replaceChildren(...[['','选择参照演员'], ...choices].map(([id,name]) => {
+                const option = document.createElement('option');
+                option.value = id;
+                option.textContent = name;
+                return option;
             }));
-            if (actorAnchor && ![...select.options].some(option=>option.value===actorAnchor)) {
-                const option=document.createElement('option'); option.value=actorAnchor; option.textContent=choices.get(actorAnchor); select.append(option);
-            }
             select.dataset.signature = signature;
         }
         select.value = actorAnchor;
+        select.disabled = choices.size === 0;
+        get('actor-reference').hidden = !similarMode;
+        get('actor-for-you').setAttribute('aria-pressed', String(!similarMode));
+        get('actor-similar').setAttribute('aria-pressed', String(similarMode));
+        get('actor-scope').value = actorScope;
+        get('actor-title').textContent = similarMode ? (actorAnchor ? '类似于 ' + choices.get(actorAnchor) : '找类似演员') : '为你推荐';
+        const results = similarMode
+            ? (actorAnchor ? model.actorDiscovery(eligible, data, {...options,anchor:actorAnchor}).similar : [])
+            : result.picks;
         const host = get('actor-results');
-        const groups = actorAnchor ? [['类似演员',result.similar,item=>`相似类别：${item.tags.join('、')} · 独立样本 ${item.anchorSample}/${item.sample} 部`],
-            ['共同出演（不等于相似）',result.shared,item=>`共同出演 ${item.score} 部 · 本机记录`]]
-            : [['按你的偏好推荐',result.picks,item=>[
-                item.liked ? `有 ${item.liked} 部你加入待看、点过多推或给过高分` : '',
-                item.tags.length ? `匹配类别：${item.tags.join('、')}` : '',
-            ].filter(Boolean).join(' · ')],
-            ['本页演员（站内列表）',[...nativeHere].filter(([id])=>!result.picks.some(item=>item.id===id)).slice(0,12).map(([id,name])=>({id,name})),()=> '打开站内作品页']];
-        host.replaceChildren(...groups.filter(([,items])=>items.length).map(([title,items,describe])=>{
-            const section=document.createElement('section');
-            section.className='laosiji-actor-result-group';
-            const heading=document.createElement('h3'); heading.textContent=title;
-            const grid=document.createElement('div');grid.className='laosiji-actor-results';
-            grid.append(...items.map(item=>{
-                const card=document.createElement('article');card.className='laosiji-actor-result';
-                const link=document.createElement('a');
-                link.href=new URL('/actors/'+encodeURIComponent(item.id),location.origin).href;
-                const name=document.createElement('strong');name.textContent=item.name;
-                const reason=document.createElement('small');reason.textContent=describe(item);
-                const similar=document.createElement('button');similar.type='button';similar.className='button is-small laosiji-rec-action';
-                similar.textContent='看类似';similar.setAttribute('aria-label','查看类似演员：'+item.name);
-                similar.onclick=()=>{actorAnchor=item.id;render();select.focus({preventScroll:true});};
-                link.append(name);card.append(link,reason,similar);return card;
+        host.className = 'laosiji-actor-results';
+        const resultKey = JSON.stringify([similarMode, results]);
+        if (host.dataset.signature !== resultKey) {
+            host.dataset.signature = resultKey;
+            host.replaceChildren(...results.map(item => {
+                const card = document.createElement('article');
+                card.className = 'laosiji-actor-result';
+                const summary = document.createElement('div');
+                summary.className = 'actor-summary';
+                const name = document.createElement('strong');
+                name.textContent = item.name;
+                const reason = document.createElement('small');
+                reason.textContent = similarMode
+                    ? `相似类别：${item.tags.join('、')} · 独立样本 ${item.anchorSample}/${item.sample} 部`
+                    : [item.liked ? `${item.liked} 部作品有你的主动反馈` : '',
+                        item.tags.length ? `匹配偏好：${item.tags.join('、')}` : ''].filter(Boolean).join(' · ');
+                summary.append(name,reason);
+                const actions = document.createElement('div');
+                actions.className = 'actor-actions';
+                const link = document.createElement('a');
+                link.className = 'button is-small is-primary';
+                link.href = new URL('/actors/' + encodeURIComponent(item.id), location.origin).href;
+                link.textContent = '看作品';
+                link.setAttribute('aria-label', '看作品：' + item.name);
+                const similar = document.createElement('button');
+                similar.type = 'button';
+                similar.className = 'button is-small laosiji-rec-action';
+                similar.textContent = '找类似';
+                similar.setAttribute('aria-label', '找类似：' + item.name);
+                similar.onclick = () => {
+                    actorAnchor = item.id;
+                    actorMode = 'similar';
+                    render();
+                    select.focus({preventScroll:true});
+                };
+                actions.append(link,similar);
+                card.append(summary,actions);
+                return card;
             }));
-            section.append(heading,grid);return section;
-        }));
-        get('status').textContent = actorAnchor && !result.similar.length
-            ? '类似演员样本不足：至少需要双方各两部独立、已确认类别的作品。'
-            : !actorAnchor && !result.picks.length ? '还没有足够的本机偏好记录；本页演员不是个性化推荐。' : '';
+        }
+        get('status').textContent = results.length ? '' : similarMode
+            ? actorAnchor ? '类似演员样本不足。双方各需要至少两部独立且类别已确认的作品。'
+                : choices.size ? '先选一位参照演员。' : '当前范围没有可选的参照演员。可手动选「不限」。'
+            : actorScope === 'female' ? '暂无性别已确认且匹配偏好的女演员。资料不明时可手动选「不限」。'
+                : '本机还没有足够的偏好记录。加入待看、给作品评分或选择感兴趣的类别后再来看看。';
     }
 
     function matchesLocalRecord(work, input) {
@@ -1562,7 +1604,7 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         syncListPreference(current, epoch);
         const entries = (home ? ordinary : [...document.querySelectorAll('#recommend-container .item')])
             .map(card => [card, readCard(card, location.href, current && home ? {
-                actorIds: current.actorIds, actorNames: current.actorNames, actorLabels: current.actorLabels,
+                actorIds: current.actorIds, actorNames: current.actorNames, actorLabels: current.actorLabels, actorGenders: current.actorGenders,
                 tags: current.tags, series: current.series, maker: current.maker,
                 lists: current.list ? { [current.list.id]: current.list.title } : undefined,
             } : {})]);
@@ -2151,6 +2193,9 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
     }
     get('recommended').onclick = () => switchView('recommended');
     get('actor-discover').onclick = () => switchView('actors');
+    get('actor-for-you').onclick = () => { actorMode = 'picks'; actorAnchor = ''; render(); };
+    get('actor-similar').onclick = () => { actorMode = 'similar'; render(); };
+    get('actor-scope').onchange = () => { actorScope = get('actor-scope').value === 'all' ? 'all' : 'female'; render(); };
     get('actor-anchor').onchange = () => { actorAnchor = get('actor-anchor').value; render(); };
     get('saved').onclick = () => switchView('saved');
     get('record-kind').onchange = render;

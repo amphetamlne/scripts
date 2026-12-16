@@ -149,6 +149,7 @@ const laosijiRecommendations = (() => {
             actorNames: names([...(previous?.actorNames || []), ...(work.actorNames || [])]),
             actorIds: names([...(previous?.actorIds || []), ...(work.actorIds || [])]),
             actorLabels: { ...previous?.actorLabels, ...work.actorLabels },
+            actorGenders: mergeActorGenders(previous?.actorGenders, work.actorGenders),
             lists: { ...previous?.lists, ...work.lists },
             charts: { ...previous?.charts, ...work.charts },
             tags: work.tagsAuthoritative ? categoryNames(work.tags || [])
@@ -209,7 +210,44 @@ const laosijiRecommendations = (() => {
             || (item.updatedAt || 0) > (completed.get(item.code).updatedAt || 0));
     }
 
-    function actorDiscovery(works, data, {anchor = '', blockedActors = {}} = {}) {
+    function actorName(value) {
+        const name = clean(value);
+        // A label must identify one person, not a profile summary or a cast list.
+        if (!name || /[,，、|｜;；\n\r]|\d[\d,.]*\s*(?:部|作品|影片|videos?|movies?)|(?:男[優优]|女[優优]|演[員员])\s*[:：]?$|^(?:male|female|actor|actress)$/i.test(String(value))) return '';
+        return name;
+    }
+
+    function actorGender(node) {
+        const mark = element => {
+            if (!element) return 0;
+            const female = element.matches?.('.actor-female,.female,[data-gender="female"],[data-sex="female"]');
+            const male = element.matches?.('.actor-male,.male,[data-gender="male"],[data-sex="male"]');
+            return Number(!!female) | (Number(!!male) << 1);
+        };
+        const sibling = node?.nextElementSibling;
+        return mark(node) | mark(node?.querySelector?.('.symbol.female,.symbol.male')) |
+            (sibling?.matches?.('.symbol') ? mark(sibling) : 0);
+    }
+
+    function actorMetadata(node) {
+        if (!node) return {name:'',gender:0};
+        const named = node.querySelector('.actor-section-name,.actor-name,[data-actor-name]');
+        const name = actorName(named?.getAttribute('data-actor-name') || named?.textContent ||
+            node.getAttribute('data-actor-name') || node.textContent || node.querySelector('img')?.alt);
+        return {name,gender:actorGender(node) | actorGender(named)};
+    }
+
+    function mergeActorGenders(...sources) {
+        const merged = new Map();
+        for (const source of sources) {
+            for (const [id, value] of Object.entries(source || {})) {
+                if (value === 1 || value === 2 || value === 3) merged.set(id, (merged.get(id) || 0) | value);
+            }
+        }
+        return Object.fromEntries(merged);
+    }
+
+    function actorDiscovery(works, data, {anchor = '', blockedActors = {}, metadata = new Map(), scope = 'female'} = {}) {
         const profiles = new Map();
         const signals = new Set([
             ...pendingSaved(data).map(item => item.code),
@@ -222,14 +260,23 @@ const laosijiRecommendations = (() => {
             const tags = work.tagsAuthoritative ? new Map(categoryNames(work.tags || []).map(label => [categoryKey(label), label])) : new Map();
             for (const id of actors) {
                 if (!/^[a-z0-9_-]{1,40}$/i.test(id) || blockedActors[id]) continue;
-                const known = profiles.get(id) || {id,name:'',works:new Map()};
-                const name = clean(work.actorLabels?.[id]);
+                const known = profiles.get(id) || {id,name:'',gender:0,works:new Map()};
+                const name = actorName(work.actorLabels?.[id]);
+                known.gender |= Number(work.actorGenders?.[id]) & 3;
                 if (name) known.name = name;
                 known.works.set(work.code,tags);
                 profiles.set(id,known);
             }
         }
-        const anchors = [...profiles.values()].filter(item => item.name)
+        for (const [id, info] of metadata) {
+            if (!/^[a-z0-9_-]{1,40}$/i.test(id) || blockedActors[id]) continue;
+            const known = profiles.get(id) || {id,name:'',gender:0,works:new Map()};
+            known.name = actorName(info.name) || known.name;
+            known.gender |= Number(info.gender) & 3;
+            profiles.set(id,known);
+        }
+        const allowed = item => item?.name && (scope === 'all' || item.gender === 1);
+        const anchors = [...profiles.values()].filter(allowed)
             .map(({id,name,works}) => ({id,name,count:works.size}))
             .sort((a,b) => b.count-a.count || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
         const selected = profiles.get(anchor);
@@ -247,14 +294,12 @@ const laosijiRecommendations = (() => {
             }
             return {map,count};
         };
-        const similar = [], shared = [], picks = [];
+        const similar = [], picks = [];
         for (const actor of profiles.values()) {
-            if (!actor.name || actor.id === anchor) continue;
+            if (!allowed(actor) || actor.id === anchor) continue;
             const count = actor.works.size;
             if (anchor) {
-                if (!selected) continue;
-                const sharedCount = [...actor.works.keys()].filter(code => selected.works.has(code)).length;
-                if (sharedCount) shared.push({id:actor.id,name:actor.name,count,score:sharedCount});
+                if (!allowed(selected)) continue;
                 const left = summarize([...selected.works].filter(([code])=>!actor.works.has(code)).map(([,tags])=>tags));
                 const right = summarize([...actor.works].filter(([code])=>!selected.works.has(code)).map(([,tags])=>tags));
                 if (left.count < 2 || right.count < 2) continue;
@@ -281,7 +326,7 @@ const laosijiRecommendations = (() => {
                 if (score > 0) picks.push({id:actor.id,name:actor.name,count,liked,tags:[...matched].slice(0,3),score});
             }
         }
-        return {anchors,picks:picks.sort(compare).slice(0,8),similar:similar.sort(compare).slice(0,5),shared:shared.sort(compare).slice(0,5)};
+        return {anchors,picks:picks.sort(compare).slice(0,8),similar:similar.sort(compare).slice(0,5)};
     }
 
     function rank(works, library, favorites, data, isBlocked, random = Math.random) {
@@ -713,7 +758,7 @@ const laosijiRecommendations = (() => {
     }
 
     return { javdb, config, browseOptions, setBrowseOption, setBrowseOptions, previewProfile, previewProfiles, settingsKey, dataPrefix, dataKey, absoluteUrl, clean, names, workCode,
-        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
+        record, collectData, mergeWork, rememberWorks, features, rank, actorDiscovery, actorMetadata, actorName, mergeActorGenders, activeSaved, pendingSaved, watchedMarks, monitorPlayback, trackPopup, sessionId, cardNavigation,
         categoryKey, categoryNames, categories, tagPreferences,
         markCoverShown, finishCover, hasCoverOpening, renderCoverRating };
 })();
