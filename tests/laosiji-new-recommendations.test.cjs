@@ -1262,3 +1262,27 @@ test('驾驶舱确认旧大图失效后，手动重试排除已知坏地址并�
     assert.equal(get('picture').dataset.kind,'sheet');
     get('close').click();
 });
+
+test('从推荐卡开始保留明确选中的作品，跳过队列内其他已处理作品，不改变原生顺序', () => {
+    const page = rankingPage(['ONE-1','TWO-2','THR-3','FOUR-4','FIVE-5']);
+    const codes = page.entries().map(card=>card.dataset.code);
+    assert.equal(codes.length,5);
+    const [anchor, saved, preference, watched, next] = codes;
+    const now = Date.now();
+    page.values.set(page.key('saved.'+anchor),{code:anchor,saved:true,updatedAt:now});
+    page.values.set(page.key('saved.'+saved),{code:saved,saved:true,updatedAt:now});
+    page.values.set(page.key('feedback.'+preference),{code:preference,action:'more',updatedAt:now});
+    page.values.set(page.key('watch.'+watched),{code:watched,action:'watched',updatedAt:now});
+    // Keep the painted shelf stable so this simulates a click before remote repaint.
+    page.entries()[0].querySelector('.laosiji-cockpit-start').click();
+    const get=name=>page.body.children.at(-1).controls.get(name);
+    assert.equal(get('title').textContent.trim().split(' ')[0],anchor);
+    assert.equal(get('progress').textContent,'1 / 2');
+    get('next').click();
+    assert.equal(get('title').textContent.trim().split(' ')[0],next);
+    get('previous').click();
+    assert.equal(get('title').textContent.trim().split(' ')[0],anchor);
+    get('close').click();
+    page.list.children[0].querySelector('.laosiji-cockpit-start').click();
+    assert.equal(get('progress').textContent,'1 / 5');
+});

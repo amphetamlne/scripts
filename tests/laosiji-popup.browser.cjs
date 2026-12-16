@@ -248,6 +248,17 @@ async function run(browser) {
     await page.locator('.movie-list').evaluate(grid => grid.style.setProperty('--jav-card-columns', '2'));
     await page.setViewportSize({ width: 390, height: 800 });
     const dynamic = page.locator('.movie-list > .item[data-code="TEST-03"]');
+    const workbench = page.locator('#laosiji-recommendations');
+    const workbenchBox = await workbench.boundingBox();
+    assert.ok(workbenchBox.x >= 0 && workbenchBox.x + workbenchBox.width <= 391);
+    assert.equal(await workbench.locator('[data-rec="summary-saved"]').isVisible(),true);
+    const compactRec = await rec.boundingBox();
+    assert.ok(compactRec.width >= 150, 'mobile recommendation card has room for its actions');
+
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'workbench-mobile.png')
+    });
+
     await checkBounds(ordinary);
     await checkBounds(dynamic);
     await checkActionBar(ordinary, false);
@@ -1094,6 +1105,13 @@ async function run(browser) {
     const retry = fallback.getByRole('button',{name:'重试详情'});
     await retry.waitFor({timeout:8500});
     await fallback.getByText('弹窗没能显示详情，可以重试或在新标签打开。').waitFor();
+    assert.equal(await fallback.getAttribute('data-phase'),'retry');
+    assert.equal(await fallback.locator('.jav-dialog-work-actions button[data-work-action="retry"]').count(),1);
+    assert.equal(await fallback.locator('.jav-dialog-work-card').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    if (process.env.LAOSIJI_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.LAOSIJI_SCREENSHOT_DIR,'detail-recovery.png')
+    });
+
     assert.equal(requests.filter(url=>url===blankDetail).length,1);
     assert.equal(requests.filter(url=>url===normalDetail).length,0);
     const fallbackSave = fallback.getByRole('button',{name:'加入待看'});

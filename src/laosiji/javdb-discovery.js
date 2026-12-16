@@ -196,8 +196,58 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
                 background:#157454;color:#fff;border-color:#157454;font-weight:700
             }
             ${tagStyles}
+            #laosiji-recommendations {
+                --laosiji-workspace-bg:#f7f9fc;--laosiji-workspace-raised:#fff;--laosiji-workspace-line:#d6dfe8;
+                --laosiji-workspace-muted:#526375;--laosiji-workspace-accent:#146147;--laosiji-workspace-on:#e1f3eb;
+                box-sizing:border-box;min-width:0;border:1px solid var(--laosiji-workspace-line);
+                border-radius:12px;padding:10px 12px;background:var(--laosiji-workspace-bg)
+            }
+            html[data-theme="dark"] #laosiji-recommendations {
+                --laosiji-workspace-bg:#131920;--laosiji-workspace-raised:#1a232c;--laosiji-workspace-line:#354351;
+                --laosiji-workspace-muted:#aab9c7;--laosiji-workspace-accent:#a2ebd1;--laosiji-workspace-on:#19392f
+            }
+            #laosiji-recommendations > :is(summary,.laosiji-workbench-title) {
+                color:inherit;font-size:.96rem;font-weight:720;line-height:1.55;min-height:30px;letter-spacing:.01em
+            }
+            #laosiji-recommendations > .laosiji-workbench-tabs:not(.laosiji-local-record-bar) {
+                margin:6px 0 7px;padding:5px 0;border-color:var(--laosiji-workspace-line)
+            }
+            #laosiji-recommendations .laosiji-rec-action {
+                background:var(--laosiji-workspace-raised);border-color:var(--laosiji-workspace-line);border-radius:7px;box-shadow:none
+            }
+            #laosiji-recommendations :is([data-rec="summary-saved"],[data-rec="resume"],[data-rec="cockpit"],
+              [data-rec="recommended"][aria-pressed="true"],[data-rec="saved"][aria-pressed="true"]) {
+                background:var(--laosiji-workspace-on);color:var(--laosiji-workspace-accent);font-weight:680
+            }
+            #laosiji-recommendations .laosiji-rec-secondary {color:var(--laosiji-workspace-muted)}
+            #laosiji-recommendations .laosiji-local-record-bar {border-color:var(--laosiji-workspace-line);background:var(--laosiji-workspace-raised)}
+            #laosiji-recommendations [data-rec="settings"] {position:relative;color:var(--laosiji-workspace-muted)}
+            #laosiji-recommendations [data-rec="settings-actions"] {padding:4px;border-radius:8px}
+            #laosiji-recommendations [data-rec="cards"] {min-width:0}
+            [data-laosiji-result-filters] {box-sizing:border-box;border:1px solid #76879b55;border-radius:9px;
+                padding:5px 7px;margin-bottom:8px;background:#7590a412;min-width:0}
+            [data-laosiji-result-filters] > [role="status"] {font-size:12px;opacity:.8}
+            [data-laosiji-result-filters] button {border-radius:6px}
+            [data-laosiji-result-filters] button[aria-pressed="true"] {color:#146147;background:#e1f3eb;outline:0;border-color:#67a08b;font-weight:680}
+            html[data-theme="dark"] [data-laosiji-result-filters] button[aria-pressed="true"] {color:#a2ebd1;background:#19392f}
+            .laosiji-list-preferences:not(#laosiji-recommendation-cockpit *) .laosiji-cockpit-start {
+                border-color:#7d9aab88;border-radius:6px
+            }
+            .laosiji-list-preferences:not(#laosiji-recommendation-cockpit *) .laosiji-feedback-actions button {border-radius:6px}
+            html:not([data-theme="dark"]) .laosiji-list-preferences:not(#laosiji-recommendation-cockpit *) .laosiji-list-tag[data-tag-direction="less"] {color:#8b353a}
+            html:not([data-theme="dark"]) .laosiji-list-preferences:not(#laosiji-recommendation-cockpit *) .laosiji-list-tag[data-tag-direction="more"] {color:#146147}
+            #laosiji-recommendations :is(button,a,input,select,summary):focus-visible,
+            [data-laosiji-result-filters] button:focus-visible {outline:2px solid #1b8d69;outline-offset:2px}
+            @media(max-width:560px) {
+                #laosiji-recommendations {padding:7px 8px;border-radius:9px}
+                #laosiji-recommendations .laosiji-rec-actions {gap:4px}
+                #laosiji-recommendations [data-rec="cards"] {display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;
+                    gap:7px;width:100%;align-items:stretch}
+                #laosiji-recommendations [data-rec="cards"] > .laosiji-rec-card {min-width:0;max-width:none!important}
+                [data-laosiji-result-filters] > [role="status"] {flex-basis:100%}
+            }
         </style>
-        ${home ? `<summary>${homepage ? '浏览工作台' : '本页推荐与待看'}<button type="button" class="button is-small laosiji-rec-action" data-rec="summary-saved" hidden>待看</button></summary>` : '<strong>相似作品与待看</strong>'}
+        ${home ? `<summary>${homepage ? '浏览工作台' : '本页推荐与待看'}<button type="button" class="button is-small laosiji-rec-action" data-rec="summary-saved" hidden>待看</button></summary>` : '<strong class="laosiji-workbench-title">相似作品与待看</strong>'}
         <div class="laosiji-workbench-tabs">
             <button type="button" class="button is-small laosiji-rec-action" data-rec="recommended" aria-pressed="true">推荐</button>
             <button type="button" class="button is-small laosiji-rec-action" data-rec="saved" aria-pressed="false">待看</button>
@@ -1107,6 +1157,19 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
         if (!spotlightMissing) syncRating(footer, work.code, enabled, {compact:true});
     }
 
+    function freshRecommendationOrder(order, anchor) {
+        const {epoch} = model.config();
+        const knownFlags = favoritesFrom(library(), new Map());
+        return order.filter(work => {
+            if (work.code === anchor) return true;
+            if (knownFlags.get(work.code)?.watched) return false;
+            const read = type => GM_getValue(model.dataKey(epoch, type, work.code), null);
+            const saved = read('saved'), feedback = read('feedback'), watch = read('watch');
+            return !(saved ? saved.saved : feedback?.action === 'save')
+                && watch?.action !== 'watched' && !['more','dismiss','watched'].includes(feedback?.action);
+        });
+    }
+
     function syncStartButton(footer, card, work, enabled, kind) {
         const slot = cardActions(footer).querySelector('.laosiji-start-slot');
         let button = slot.querySelector('.laosiji-cockpit-start');
@@ -1126,7 +1189,8 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             const pool = kind === 'native' ? ordinarySequence : [...cards.children].map(node =>
                 [node, node._laosijiRecommendation]).filter(([, item]) => item);
             const candidates = [...new Map(pool.filter(([, item]) => !isBlocked(item)).map(([, item]) => [item.code, item])).values()];
-            const order = kind === 'saved' ? readPendingOrder().filter(item => matchesLocalRecord(item, get('record-search').value || '')) : candidates;
+            const order = kind === 'saved' ? readPendingOrder().filter(item => matchesLocalRecord(item, get('record-search').value || ''))
+                : kind === 'recommended' ? freshRecommendationOrder(candidates, work.code) : candidates;
             const current = order.findIndex(item => item.code === work.code);
             if (current < 0) {
                 if (kind === 'saved') {
