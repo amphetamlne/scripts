@@ -844,6 +844,44 @@ test('待看独立入口可接续、手动已看移出待看、并且可以就�
     assert.equal(page.control('saved').textContent, '待看 (3)');
 });
 
+test('驾驶舱移出待看立即更新当前队列，不标记已看，支持撤销和最后一部', () => {
+    const codes = ['ZED-1','MID-2','AAA-3'];
+    const seed = codes.map((id, index) => ['laosijiRecommendations.data.v1.test.saved.'+id,
+        {code:id,saved:true,updatedAt:1000-index}]);
+    const page = rankingPage(codes, {seed});
+    page.control('saved').click();
+    page.control('resume').click();
+    const get = name => page.body.children.at(-1).controls.get(name);
+    get('next').click();
+    const original = page.state.GM_setValue;
+    page.state.GM_setValue = (key, value) => { if (key === page.key('saved.MID-2')) throw Error('fixture'); original(key,value); };
+    get('save').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    assert.equal(page.control('saved').textContent, '待看 (3)');
+    page.state.GM_setValue = original;
+    get('save').click();
+    assert.match(get('title').textContent, /^AAA-3/);
+    assert.equal(page.values.has(page.key('watch.MID-2')), false);
+    assert.equal(page.control('saved').textContent, '待看 (2)');
+    get('undo').click();
+    assert.match(get('title').textContent, /^MID-2/);
+    get('save').click();
+    get('previous').click();
+    assert.match(get('title').textContent, /^ZED-1/);
+    get('next').click();
+    assert.match(get('title').textContent, /^AAA-3/);
+    get('save').click();
+    assert.match(get('title').textContent, /^ZED-1/);
+    get('save').click();
+    assert.equal(page.control('saved').textContent, '待看');
+    get('undo').click();
+    assert.match(get('title').textContent, /^ZED-1/);
+    get('close').click();
+    page.control('resume').click();
+    assert.match(get('title').textContent, /^ZED-1/);
+    assert.equal(get('next').disabled, true);
+});
+
 test('重置推荐保留待看、作品资料和待看对应的已看；失败时完整保留旧数据', () => {
     const code = 'KEEP-1';
     const prefix = 'laosijiRecommendations.data.v1.test.';

@@ -1460,11 +1460,21 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         updateButtons(current);
         notify('已记录多推类似');
     };
+    function leavePendingQueue(message) {
+        const removed = { work: current, index: cursor };
+        history.splice(cursor, 1);
+        // At the end, return to the previous pending work, never the removed one.
+        cursor = Math.min(cursor, history.length - 1);
+        show(history[cursor]);
+        notify(message, removed);
+        (get('undo').hidden ? get('close') : get('undo')).focus({ preventScroll:true });
+    }
     get('save').onclick = () => {
         if (!current) return;
         const action = get('save').getAttribute('aria-pressed') === 'true' ? null : 'save';
         if (!writeFeedback(current, action, { inCockpit: true })) { notify('待看未保存，可重试', null, false); return; }
         updateButtons(current);
+        if (!action && anchorSession?.pending) { leavePendingQueue('已移出待看'); return; }
         notify(action ? '已加入待看' : '已移出待看');
     };
     get('save-next').onclick = () => {
@@ -1477,17 +1487,11 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     };
     get('finish-pending').onclick = () => {
         if (!current || !anchorSession?.pending) return;
-        const removed = { work: current, index: cursor };
         if (!writeFeedback(current, 'watched', { inCockpit: true })) {
             notify('已看状态未保存，仍停在这部', null, false);
             return;
         }
-        history.splice(cursor, 1);
-        // At the end, return to any earlier pending work, not a removed item.
-        cursor = Math.min(cursor, history.length - 1);
-        show(history[cursor]);
-        notify('已标记为已看', removed);
-        get('undo').focus({ preventScroll:true });
+        leavePendingQueue('已标记为已看');
     };
     get('dismiss').onclick = () => {
         if (!current || get('dismiss').getAttribute('aria-pressed') === 'true') return;

@@ -1084,6 +1084,22 @@ async function run(browser) {
     assert.equal(requests.filter(url=>url===normalDetail).length,1);
     await page.keyboard.press('Escape');
     await page.locator('.jav-dialog-open-frame').waitFor({state:'detached'});
+    // A slow document may hydrate after the retry UI appears, without another load event.
+    await blankCard.locator('.jav-card-cover').click();
+    await retry.waitFor({timeout:8500});
+    await retry.focus();
+    const beforeLateDetails = requests.filter(url=>url===blankDetail || url===normalDetail).length;
+    await frame.locator('main').evaluate(main => {
+        const info = document.createElement('div');
+        info.className = 'movie-panel-info';
+        info.textContent = 'Late test details';
+        main.append(info);
+    });
+    await fallback.waitFor({state:'hidden'});
+    assert.equal(await page.locator('.jav-dialog-open-frame').evaluate(node=>document.activeElement===node),true);
+    assert.equal(requests.filter(url=>url===blankDetail || url===normalDetail).length,beforeLateDetails);
+    await page.keyboard.press('Escape');
+    await page.locator('.jav-dialog-open-frame').waitFor({state:'detached'});
     assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
