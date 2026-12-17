@@ -354,13 +354,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const warmedImages = new Map(), windowDone = new Set(), paintedImages = new Map(), paintedSources = new Map();
     const windowLimit = () => model.browseOptions().previewWindow, retainBehind = 4;
 
-    let motionUntil = 0, motionTimer;
+    let motionUntil = 0, motionTimer, pendingWindowKey;
     const pending = new Map();
     const imageCache = new Map();
     let decodeTask;
     function prepareNeighborPaint() {
         if (decodeTask || !model.browseOptions().preheat || root.hidden || document.hidden || mode === 'tools') return;
-        const near = history.slice(cursor + 1, cursor + 3);
+        const near = visibleWindow().slice(1, 3);
         const work = near.find(work => {
             const {url,decodeFailed} = warmedImages.get(work.code)?.result || {};
             return url?.startsWith('blob:') && url !== visibleMediaUrl && !decodeFailed && !imageCache.has(url) && windowIncludes(work.code);
@@ -840,12 +840,29 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         return task;
     }
 
-    function visibleWindow() {
-        return history.slice(Math.max(0, cursor), Math.max(0, cursor) + windowLimit());
+    function eligiblePending(order, limit = order.length) {
+        return anchorSession?.pending && filterPending ? filterPending(order, limit) : order.slice(0, limit);
     }
+
+    function visibleWindow() {
+        const at = Math.max(0, cursor);
+        if (!anchorSession?.pending || !filterPending) return history.slice(at, at + windowLimit());
+        const work = history[at];
+        if (!work) return [];
+        // Keep the foreground work visible even if another tab removes it from pending.
+        return [work, ...eligiblePending(history.slice(at + 1), windowLimit() - 1)];
+    }
+
+    function retainedWindow(window = visibleWindow()) {
+        return [...history.slice(Math.max(0, cursor - retainBehind), Math.max(0, cursor)), ...window];
+    }
+
+    function pendingWindowSignature(window) {
+        return anchorSession?.pending && filterPending ? JSON.stringify(window.map(work => work.code)) : undefined;
+    }
+    const windowActive = () => !root.hidden && !document.hidden && mode !== 'tools' && model.config().enabled;
     function windowIncludes(code) {
-        return !root.hidden && !document.hidden && mode !== 'tools' && model.config().enabled
-            && visibleWindow().some(work => work.code === code);
+        return windowActive() && (current?.code === code || visibleWindow().some(work => work.code === code));
     }
     function warmingWindow() {
         if (mode === 'preview' && !mediaReady && !presentation?.fallbackSettled) return visibleWindow().slice(0, 2);
@@ -855,9 +872,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     const previewWarmReady = () => mode !== 'preview'
         || presentation?.previewStarted && !presentation.sourcePaused;
     function preheatIncludes(code) {
-        const work = anchorSession?.pending && history.find(item => item.code === code);
-        if (work && filterPending && !filterPending([work]).length) return false;
-        return windowIncludes(code) && model.browseOptions().preheat
+        return windowActive() && model.browseOptions().preheat
             && previewWarmReady() && warmingWindow().some(work => work.code === code);
     }
     function navigationTarget(direction, eligible) {
@@ -869,7 +884,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
 
     function pendingCodes() {
         return anchorSession?.pending && filterPending
-            ? new Set(filterPending(history).map(work => work.code)) : undefined;
+            ? new Set(eligiblePending(history).map(work => work.code)) : undefined;
     }
 
     function decodedSheet(code) {
@@ -888,7 +903,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 const entry = warmedImages.get(work.code);
                 return entry?.result?.onDemandOnly && !imageCache.has(paintedImages.get(work.code));
             }).length;
-            const next = navigationTarget(1, pendingCodes());
+            const next = desired[1];
             const state = !next ? '' : decodedSheet(next.code) ? '大图已解码'
                 : warmedImages.get(next.code)?.result?.onDemandOnly ? '大图仅按需查看' : '大图未就绪';
             node.textContent = (next ? `下一部（${next.code}）${state} · ` : '') + `大图已缓存 ${ready} / ${desired.length}`
@@ -913,8 +928,9 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
     }
     function trimWindow(clear = false) {
         if (!preloadPreview) return;
-        const wanted = new Set(clear || cursor < 0 ? [] : history.slice(Math.max(0, cursor - retainBehind),
-            cursor + windowLimit()).map(work => work.code));
+        const window = clear || cursor < 0 ? [] : visibleWindow();
+        pendingWindowKey = pendingWindowSignature(window);
+        const wanted = new Set(clear || cursor < 0 ? [] : retainedWindow(window).map(work => work.code));
         for (const code of warmedImages.keys()) if (!wanted.has(code)) discardBuffered(code);
         for (const code of warmResults.keys()) if (!wanted.has(code)) warmResults.delete(code);
         for (const code of windowDone) if (!wanted.has(code)) windowDone.delete(code);
@@ -949,8 +965,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
             if (warmedImages.get(code) !== entry) {
                 return warmedImages.get(code)?.task || {};
             }
-            const retained = !root.hidden && history.slice(Math.max(0, cursor - retainBehind), cursor + windowLimit())
-                .some(work => work.code === code);
+            const retained = !root.hidden && retainedWindow().some(work => work.code === code);
             if (!retained) {
                 warmedImages.delete(code);
                 return {};
@@ -976,8 +991,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
         if (!preloadPreview || !warmPreview || !model.browseOptions().preheat || root.hidden || document.hidden
             || mode === 'tools' || !previewWarmReady()) return;
         prepareNeighborPaint();
-        const window = warmingWindow();
-        const ahead = anchorSession?.pending && filterPending ? filterPending(window) : window;
+        const ahead = warmingWindow();
         const unsettled = mode === 'preview' && !mediaReady && !presentation?.fallbackSettled;
         const limit = unsettled ? 1 : 2;
         for (const work of ahead) {
@@ -1002,7 +1016,7 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 return true;
             })().then(refill => {
                 warming.delete(code);
-                if (refill || !unsettled && !preheatIncludes(code)) fillWindow();
+                if (refill || !preheatIncludes(code)) fillWindow();
                 else if (unsettled && (mediaReady || presentation?.fallbackSettled)) fillWindow();
             }, () => { warming.delete(code); });
         }
@@ -2140,7 +2154,13 @@ function laosijiRecommendationCockpit({ model, list, readCard, resolvePreview, w
                 updateButtons(current);
                 syncCardMeta(current);
                 get('rating').querySelector('.laosiji-cover-rating')?.syncRating?.();
-                if (!root.hidden) syncWarmCount();
+                if (!root.hidden) {
+                    if (anchorSession?.pending && preloadPreview && pendingWindowSignature(visibleWindow()) !== pendingWindowKey) {
+                        trimWindow();
+                        prunePreview?.();
+                        void fillWindow();
+                    } else syncWarmCount();
+                }
             }
         },
         isOpen: () => !root.hidden,

@@ -453,11 +453,17 @@ function laosijiJavdbRecommendations({ resource, list, getCode, readScore, detai
             feedback: feedback ? [feedback] : []}).some(item => item.code === code);
     }
 
-    function filterPending(order) {
+    function filterPending(order, limit = order.length) {
         const {enabled, epoch} = model.config();
-        if (!enabled) return [];
+        if (!enabled || limit <= 0) return [];
         const state = library();
-        return order.filter(work => work.url && !resource.isWorkBlacklisted(work, state) && isPendingCode(work.code, epoch));
+        const eligible = [];
+        for (const work of order) {
+            if (!work.url || resource.isWorkBlacklisted(work, state) || !isPendingCode(work.code, epoch)) continue;
+            eligible.push(work);
+            if (eligible.length >= limit) break;
+        }
+        return eligible;
     }
 
     function readPendingOrder() {

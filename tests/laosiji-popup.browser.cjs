@@ -1667,6 +1667,97 @@ async function run(browser) {
     assert.equal(final.cockpit,1);
     for (const type of ['saved','watch','review']) assert.equal(final[type],before[type]);
     await settings.getByRole('button',{name:'关闭',exact:true}).click();
+    // While the foreground image is still downloading, remove two intervening
+    // pending works through another tab's real card controls.
+    const movingQueue = origin+'/search?q=moving-pending';
+    documents.set(movingQueue,chartCards(1,2,3,4));
+    const queuePeer = await context.newPage();
+    await queuePeer.goto(movingQueue);
+    await page.goto(movingQueue);
+    for (const tab of [page,queuePeer]) {
+        await tab.evaluate(services);
+        await tab.evaluate(sharedStore,true);
+    }
+    await page.evaluate(() => {
+        const epoch='moving-pending', prefix='laosijiRecommendations.data.v1.'+epoch+'.';
+        GM_deleteValue('laosijiRecommendations.pendingResume.v1');
+        GM_setValue('laosijiRecommendations.settings.v1',{enabled:true,epoch,
+            browse:{autoCategories:false,preheat:true,continuous:false,initialView:'preview',previewWindow:4}});
+        for (let i=1;i<=4;i++) {
+            const code='TEST-0'+i;
+            GM_setValue(prefix+'work.'+code,{code,url:location.origin+'/v/item'+i,updatedAt:Date.now()});
+            GM_setValue(prefix+'saved.'+code,{code,saved:true,updatedAt:5-i});
+        }
+        window.queueLookups=[];
+        window.queueTransfers=[];
+        let blockedLookup;
+        deps.warmPreview=async(code,live)=>{
+            queueLookups.push(code);
+            if(code==='TEST-02') {
+                await new Promise(resolve=>{blockedLookup={live,resolve};});
+                if(!live()) return {cancelled:true};
+            }
+            return {url:location.origin+'/buffer/'+code+'.png',source:'javfree'};
+        };
+        deps.prunePreview=()=>{
+            if(blockedLookup && !blockedLookup.live()) {
+                blockedLookup.resolve();
+                blockedLookup=null;
+            }
+        };
+        deps.preloadPreview=async(url,live)=>{
+            const code=new URL(url).pathname.split('/').at(-1).replace(/\.png$/,'');
+            queueTransfers.push(code);
+            if(code==='TEST-01') await new Promise(resolve=>{window.releaseFirstPending=resolve;});
+            if(!live()) return {cancelled:true};
+            const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),c=>c.charCodeAt(0));
+            return {blob:new Blob([bytes],{type:'image/png'})};
+        };
+    });
+    for (const tab of [page,queuePeer]) await tab.evaluate(app+'\nVi.sync(); laosijiJavdbRecommendations(deps);');
+    await page.bringToFront();
+    await page.locator('[data-rec="saved"]').click();
+    await page.locator('[data-rec="resume"]').click();
+    assert.equal(await titleCode(),'TEST-01','the delayed test starts with the first pending item');
+    await page.waitForFunction(()=>typeof releaseFirstPending==='function' && queueLookups.includes('TEST-02'));
+    await warmCount.filter({hasText:'下一部（TEST-02）大图未就绪'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>({lookups:queueLookups, transfers:queueTransfers})),
+        {lookups:['TEST-01','TEST-02'],transfers:['TEST-01']});
+    const removePending = codes => queuePeer.evaluate(ids=>{
+        for(const id of ids) {
+            const card=document.querySelector('.movie-list > .item[data-code="'+id+'"]');
+            card.querySelector('.laosiji-feedback-actions button').click();
+        }
+    },codes);
+    const beforeQueueNavigation=requests.length;
+    await removePending(['TEST-02','TEST-03']);
+    await page.waitForFunction(()=>queueLookups.includes('TEST-04'));
+    await warmCount.filter({hasText:'下一部（TEST-04）大图未就绪'}).waitFor();
+    assert.equal(await titleCode(),'TEST-01');
+    assert.deepEqual(await page.evaluate(()=>({lookups:queueLookups, transfers:queueTransfers})),
+        {lookups:['TEST-01','TEST-02','TEST-04'],transfers:['TEST-01']});
+    // A feedback pulse outside the effective neighbors should not requeue anything.
+    await queuePeer.evaluate(()=>GM_setValue('laosijiRecommendations.recordsChanged.v1',{epoch:'moving-pending',id:'unrelated'}));
+    await page.evaluate(()=>releaseFirstPending());
+    await warmCount.filter({hasText:'下一部（TEST-04）大图已解码'}).waitFor();
+    assert.equal(await titleCode(),'TEST-01');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await titleCode(),'TEST-04');
+    assert.equal(await picture.locator('img.rec-cockpit-sheet').evaluate(img=>img.complete && img.naturalWidth>0),true);
+    assert.deepEqual(await page.evaluate(()=>({lookups:queueLookups, transfers:queueTransfers})),
+        {lookups:['TEST-01','TEST-02','TEST-04'],transfers:['TEST-01','TEST-04']});
+    assert.equal(requests.length,beforeQueueNavigation);
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await titleCode(),'TEST-01');
+    await removePending(['TEST-04']);
+    await warmCount.filter({hasText:/^大图已缓存 1 \/ 1$/}).waitFor();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await titleCode(),'TEST-01');
+    assert.equal(requests.length,beforeQueueNavigation);
+    assert.deepEqual(await page.evaluate(()=>queueTransfers),['TEST-01','TEST-04']);
+    await cockpit.locator('[data-cockpit="close"]').click();
+    await queuePeer.close();
+
     assert.deepEqual(errors, []);
     console.log('PASS: offline card interactions and serial personalized continuation across native pages');
 }
